@@ -17,6 +17,11 @@
 #include <vierkant/punctual_light.hpp>
 #include <vierkant/serializable_components.hpp>
 
+// draw_component_ui() for app components, see CMakeLists.txt
+#ifdef VIERKANT_EXTRA_COMPONENTS_UI_HEADER
+#include VIERKANT_EXTRA_COMPONENTS_UI_HEADER
+#endif
+
 using namespace crocore;
 
 namespace vierkant::gui
@@ -1680,6 +1685,24 @@ static bool keep_component(const char *label)
     return keep;
 }
 
+//! app component: a remove-checkbox, then draw_component_ui(T &) if the UI header has one
+template<typename T>
+static void draw_extra_component_ui(Object3D &object)
+{
+    if(!component_exists<T>(object)) { return; }
+    if(!keep_component(component_traits<T>::id))
+    {
+        object.remove_component<T>();
+        return;
+    }
+    if constexpr(requires(T &cmp) { draw_component_ui(cmp); })
+    {
+        ImGui::PushID(component_traits<T>::id);
+        draw_component_ui(object.get_component<T>());
+        ImGui::PopID();
+    }
+}
+
 void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
 {
     constexpr char window_name[] = "object";
@@ -2349,6 +2372,9 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
             ImGui::TreePop();
         }
     }
+
+    // app components
+    [&]<typename... Ts>(type_list<Ts...>) { (draw_extra_component_ui<Ts>(*object), ...); }(extra_components_t{});
 
     // check for a mesh-component
     if(object->has_component<vierkant::mesh_component_t>())

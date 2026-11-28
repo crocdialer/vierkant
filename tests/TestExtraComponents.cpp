@@ -4,6 +4,16 @@
 #include <cereal/archives/json.hpp>
 #include <serialization/component_list_json.hpp>
 
+#ifdef VIERKANT_EXTRA_COMPONENTS_UI_HEADER
+#include VIERKANT_EXTRA_COMPONENTS_UI_HEADER
+#endif
+
+#ifdef VIERKANT_TEST_EXTRA_COMPONENTS_UI
+#include <backends/imgui_impl_null.cpp>
+#include <backends/imgui_impl_null.h>
+#include <vierkant/imgui/imgui_util.h>
+#endif
+
 using namespace vierkant;
 
 TEST(ExtraComponents, save_load)
@@ -42,5 +52,48 @@ TEST(ExtraComponents, save_load)
     EXPECT_FALSE(component_exists<health_component_t>(*obj));
     component_add<health_component_t>(*obj);
     EXPECT_TRUE(component_exists<health_component_t>(*obj));
+#endif
+}
+
+TEST(ExtraComponents, inspector)
+{
+#ifndef VIERKANT_TEST_EXTRA_COMPONENTS_UI
+    GTEST_SKIP() << "needs VIERKANT_EXTRA_COMPONENTS_UI_HEADER=tests/extra_components/test_components_ui.hpp";
+#else
+    auto scene = vierkant::Scene::create();
+    auto obj = scene->create_object();
+    scene->add_object(obj);
+    obj->add_component<test_app::health_component_t>();
+    obj->add_component<test_app::tag_component_t>();
+    std::set<Object3DPtr> selection = {obj};
+    Object3DPtr camera;
+
+    // headless imgui, no input and no output
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui_ImplNullPlatform_Init();
+    ImGui_ImplNullRender_Init();
+
+    auto draw_frame = [&] {
+        ImGui_ImplNullPlatform_NewFrame();
+        ImGui_ImplNullRender_NewFrame();
+        ImGui::NewFrame();
+        ImGui::Begin("inspector");
+        vierkant::gui::draw_scene_ui(scene, camera, &selection);
+        ImGui::End();
+        ImGui::Render();
+    };
+
+    test_app::num_health_ui_calls = 0;
+    draw_frame();
+    EXPECT_EQ(test_app::num_health_ui_calls, 1);
+
+    obj->remove_component<test_app::health_component_t>();
+    draw_frame();
+    EXPECT_EQ(test_app::num_health_ui_calls, 1);
+
+    ImGui_ImplNullRender_Shutdown();
+    ImGui_ImplNullPlatform_Shutdown();
+    ImGui::DestroyContext();
 #endif
 }
