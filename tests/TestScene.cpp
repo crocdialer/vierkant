@@ -443,6 +443,40 @@ TEST(Scene, component_list_serialization)
     expect_loaded(read(buffer.GetString()));
 }
 
+TEST(Scene, component_hooks)
+{
+    auto scene = vierkant::Scene::create();
+    auto obj = scene->create_object();
+
+    // default: has_component / add_component
+    EXPECT_FALSE(component_exists<lifetime_component_t>(*obj));
+    component_add<lifetime_component_t>(*obj);
+    EXPECT_TRUE(component_exists<lifetime_component_t>(*obj));
+
+    // physics: added with mode UPDATE, a pending removal counts as gone
+    EXPECT_FALSE(component_exists<physics_component_t>(*obj));
+    component_add<physics_component_t>(*obj);
+    EXPECT_EQ(obj->get_component<physics_component_t>().mode, physics_component_t::UPDATE);
+    EXPECT_TRUE(component_exists<physics_component_t>(*obj));
+    obj->get_component<physics_component_t>().mode = physics_component_t::REMOVE;
+    EXPECT_TRUE(obj->has_component<physics_component_t>());
+    EXPECT_FALSE(component_exists<physics_component_t>(*obj));
+
+    // lightsource: marks the light dirty
+    component_add<lightsource_component_t>(*obj);
+    EXPECT_TRUE(obj->has_component<lightsource_component_t>());
+    ASSERT_TRUE(obj->has_component<flag_component_t>());
+    EXPECT_TRUE(obj->get_component<flag_component_t>().flags & flag_component_t::DIRTY_LIGHT);
+
+    EXPECT_FALSE(component_addable<animation_component_t>);
+    EXPECT_FALSE(component_addable<constraint_component_t>);
+    EXPECT_FALSE(component_addable<camera_component_t>);
+    EXPECT_TRUE(component_addable<physics_component_t>);
+    EXPECT_TRUE(component_addable<lightsource_component_t>);
+    EXPECT_TRUE(component_addable<emitter_component_t>);
+    EXPECT_TRUE(component_addable<lifetime_component_t>);
+}
+
 namespace
 {
 
