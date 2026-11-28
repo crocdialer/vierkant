@@ -605,40 +605,12 @@ void VierkantEd::save_scene(std::filesystem::path path)
             }
         }
 
-        if(obj.has_component<vierkant::animation_component_t>())
-        {
-            node.animation_state = obj.get_component<vierkant::animation_component_t>();
-        }
-
-        if(obj.has_component<vierkant::physics_component_t>())
-        {
-            node.physics_state = obj.get_component<vierkant::physics_component_t>();
-        }
-
-        if(obj.has_component<vierkant::constraint_component_t>())
-        {
-            node.constraints = obj.get_component<vierkant::constraint_component_t>();
-        }
-
-        if(obj.has_component<vierkant::camera_component_t>())
-        {
-            node.camera_state = obj.get_component<vierkant::camera_component_t>();
-        }
-
-        if(obj.has_component<vierkant::lightsource_component_t>())
-        {
-            node.light_state = obj.get_component<vierkant::lightsource_component_t>();
-        }
-
-        if(obj.has_component<vierkant::emitter_component_t>())
-        {
-            node.emitter_state = obj.get_component<vierkant::emitter_component_t>();
-        }
-
-        if(obj.has_component<vierkant::lifetime_component_t>())
-        {
-            node.lifetime_state = obj.get_component<vierkant::lifetime_component_t>();
-        }
+        vierkant::for_each_component_type([&]<typename T>(std::type_identity<T>) {
+            if(const auto *cmp = obj.get_component_ptr<T>())
+            {
+                node.components.entries.emplace_back(std::in_place_type<T>, *cmp);
+            }
+        });
 
         if(obj.has_component<vierkant::mesh_component_t>())
         {
@@ -933,13 +905,10 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
                 obj->enabled = node.enabled;
                 if(node.transform) { obj->set_transform(*node.transform); }
                 if(node.transform_space) { obj->set_transform_space(node.transform_space); }
-                if(node.animation_state) { obj->add_component(*node.animation_state); }
-                if(node.physics_state) { obj->add_component(*node.physics_state); }
-                if(node.constraints) { obj->add_component(*node.constraints); }
-                if(node.camera_state) { obj->add_component(*node.camera_state); }
-                if(node.light_state) { obj->add_component(*node.light_state); }
-                if(node.emitter_state) { obj->add_component(*node.emitter_state); }
-                if(node.lifetime_state) { obj->add_component(*node.lifetime_state); }
+                for(const auto &cmp: node.components.entries)
+                {
+                    std::visit([&obj](const auto &c) { obj->add_component(c); }, cmp);
+                }
 
                 out_objects.push_back(obj);
             }

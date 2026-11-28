@@ -5,6 +5,7 @@
 #include "scene_data.hpp"
 #include <serialization/animation_cereal.hpp>
 #include <serialization/collision_cereal.hpp>
+#include <serialization/component_list_json.hpp>
 #include <serialization/components.hpp>
 
 template<class Archive>
@@ -25,14 +26,17 @@ void serialize(Archive &ar, scene_node_t &scene_node)
        cereal::make_optional_nvp("children", scene_node.children),
        cereal::make_optional_nvp("scene_id", scene_node.scene_id),
        cereal::make_optional_nvp("mesh_state", scene_node.mesh_state),
-       cereal::make_optional_nvp("animation_state", scene_node.animation_state),
-       cereal::make_optional_nvp("physics_state", scene_node.physics_state),
-       cereal::make_optional_nvp("constraints", scene_node.constraints),
-       cereal::make_optional_nvp("camera_state", scene_node.camera_state),
-       cereal::make_optional_nvp("light_state", scene_node.light_state),
-       cereal::make_optional_nvp("emitter_state", scene_node.emitter_state),
-       cereal::make_optional_nvp("lifetime_state", scene_node.lifetime_state),
        cereal::make_optional_nvp("bone_anchor", scene_node.bone_anchor));
+
+    // an empty list is not written
+    if constexpr(Archive::is_saving::value)
+    {
+        if(!scene_node.components.entries.empty()) { ar(cereal::make_nvp("components", scene_node.components)); }
+    }
+    else
+    {
+        ar(cereal::make_optional_nvp("components", scene_node.components));
+    }
 }
 
 template<class Archive>

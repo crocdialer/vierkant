@@ -7,6 +7,7 @@
 #include <vierkant/model/model_loading.hpp>
 #include <vierkant/physics_context.hpp>
 #include <vierkant/punctual_light.hpp>
+#include <vierkant/serializable_components.hpp>
 
 // TODO: this should simply be vierkant::mesh_component, once that uses IDs
 struct mesh_state_t
@@ -40,26 +41,8 @@ struct scene_node_t
     //! optional mesh-state
     std::optional<mesh_state_t> mesh_state;
 
-    //! optional animation-state
-    std::optional<vierkant::animation_component_t> animation_state = {};
-
-    //! optional physics-state
-    std::optional<vierkant::physics_component_t> physics_state = {};
-
-    //! optional physics-constraints
-    std::optional<vierkant::constraint_component_t> constraints = {};
-
-    //! optional camera-state
-    std::optional<vierkant::camera_component_t> camera_state = {};
-
-    //! optional lightsource-state
-    std::optional<vierkant::lightsource_component_t> light_state = {};
-
-    //! optional emitter-state
-    std::optional<vierkant::emitter_component_t> emitter_state = {};
-
-    //! optional lifetime-state
-    std::optional<vierkant::lifetime_component_t> lifetime_state = {};
+    //! components, keyed by component-id on disk
+    vierkant::component_list_t components;
 
     //! optional id of a bone this node is attached to. its parent-node carries the skinned mesh.
     std::optional<vierkant::nodes::NodeId> bone_anchor = {};
