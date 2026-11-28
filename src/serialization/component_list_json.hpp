@@ -14,6 +14,11 @@
 #include "collision_cereal.hpp"
 #include "components.hpp"
 
+// serialize() for the app components, see VIERKANT_EXTRA_COMPONENTS_HEADER
+#ifdef VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER
+#include VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER
+#endif
+
 namespace vierkant
 {
 

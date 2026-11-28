@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -17,9 +18,21 @@ namespace vierkant
 {
 
 //! per-component traits, 'id' is the stable key in scene files.
-//! optional: 'has', 'add' and 'addable', see component_has, component_add and component_addable.
+//! optional: 'has', 'add' and 'addable', see component_exists, component_add and component_addable.
 template<typename T>
 struct component_traits;
+
+//! a list of types
+template<typename... Ts>
+struct type_list
+{
+};
+
+//! a component that can be saved with a scene-node
+template<typename T>
+concept serializable_component = object_component<T> && std::default_initializable<T> && requires {
+    { component_traits<T>::id } -> std::convertible_to<std::string_view>;
+};
 
 template<>
 struct component_traits<animation_component_t>
@@ -91,10 +104,48 @@ struct component_traits<lifetime_component_t>
     static constexpr char id[] = "lifetime";
 };
 
-//! all components that are saved with a scene-node
-using component_variant_t =
-        std::variant<animation_component_t, physics_component_t, constraint_component_t, camera_component_t,
-                     lightsource_component_t, emitter_component_t, lifetime_component_t>;
+//! the vierkant components that are saved with a scene-node
+using builtin_components_t =
+        type_list<animation_component_t, physics_component_t, constraint_component_t, camera_component_t,
+                  lightsource_component_t, emitter_component_t, lifetime_component_t>;
+
+}// namespace vierkant
+
+// app components, set via the CMake cache-variable of the same name. the header defines the types,
+// their component_traits and vierkant::extra_components_t. it must not include cereal.
+#ifdef VIERKANT_EXTRA_COMPONENTS_HEADER
+#include VIERKANT_EXTRA_COMPONENTS_HEADER
+#else
+namespace vierkant
+{
+using extra_components_t = type_list<>;
+}
+#endif
+
+namespace vierkant
+{
+
+namespace detail
+{
+//! checked one type at a time, so a failing constraint names the type
+template<serializable_component T>
+struct checked_component
+{
+    using type = T;
+};
+
+template<typename A, typename B>
+struct concat_components;
+
+template<typename... A, typename... B>
+struct concat_components<type_list<A...>, type_list<B...>>
+{
+    using variant = std::variant<typename checked_component<A>::type..., typename checked_component<B>::type...>;
+};
+}// namespace detail
+
+//! all components that are saved with a scene-node, vierkant's and the app's
+using component_variant_t = detail::concat_components<builtin_components_t, extra_components_t>::variant;
 
 //! the components of one scene-node, at most one per type
 struct component_list_t
