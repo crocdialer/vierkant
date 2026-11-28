@@ -2,11 +2,14 @@
 
 #include <cereal/types/unordered_set.hpp>// scene_node_t::entry_indices
 
-#include "scene_data.hpp"
 #include <serialization/animation_cereal.hpp>
 #include <serialization/collision_cereal.hpp>
 #include <serialization/component_list_json.hpp>
 #include <serialization/components.hpp>
+#include <vierkant/scene_data.hpp>
+
+namespace vierkant
+{
 
 template<class Archive>
 void serialize(Archive &ar, mesh_state_t &mesh_state)
@@ -48,11 +51,12 @@ void serialize(Archive &ar, scene_data_t &scene_data)
        cereal::make_optional_nvp("scene_paths", scene_data.scene_paths),
        cereal::make_nvp("model_paths", scene_data.model_paths),
        cereal::make_optional_nvp("texture_paths", scene_data.texture_paths),
-       cereal::make_nvp("nodes", scene_data.nodes),
-       cereal::make_nvp("scene_roots", scene_data.scene_roots),
+       cereal::make_nvp("nodes", scene_data.nodes), cereal::make_nvp("scene_roots", scene_data.scene_roots),
        cereal::make_optional_nvp("material_bundle_path", scene_data.material_bundle_path),
        cereal::make_optional_nvp("lights", scene_data.lights),
        cereal::make_optional_nvp("materials", scene_data.materials),
        cereal::make_optional_nvp("texture_samplers", scene_data.texture_samplers),
        cereal::make_optional_nvp("active_camera", scene_data.active_camera));
 }
+
+}// namespace vierkant

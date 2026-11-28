@@ -3,6 +3,7 @@
 
 #include <cereal/archives/json.hpp>
 #include <serialization/component_list_json.hpp>
+#include <vierkant/scene_data.hpp>
 
 #ifdef VIERKANT_EXTRA_COMPONENTS_UI_HEADER
 #include VIERKANT_EXTRA_COMPONENTS_UI_HEADER
@@ -52,6 +53,28 @@ TEST(ExtraComponents, save_load)
     EXPECT_FALSE(component_exists<health_component_t>(*obj));
     component_add<health_component_t>(*obj);
     EXPECT_TRUE(component_exists<health_component_t>(*obj));
+#endif
+}
+
+TEST(ExtraComponents, scene_round_trip)
+{
+#ifndef VIERKANT_TEST_EXTRA_COMPONENTS
+    GTEST_SKIP() << "needs VIERKANT_EXTRA_COMPONENTS_HEADER=tests/extra_components/test_components.hpp";
+#else
+    auto scene = vierkant::Scene::create();
+    auto obj = scene->create_object();
+    obj->add_component<test_app::health_component_t>({.value = 7.f});
+    scene->add_object(obj);
+
+    std::stringstream ss;
+    save_scene_data(ss, create_scene_data(*scene->root()));
+    auto loaded = load_scene_data(ss);
+    ASSERT_TRUE(loaded);
+
+    const std::unordered_map<MeshId, MeshPtr> no_meshes;
+    auto built = create_scene_objects(*scene, {{SceneId::random(), &*loaded, &no_meshes}});
+    ASSERT_EQ(built[0].objects.size(), 1);
+    EXPECT_EQ(built[0].objects[0]->get_component<test_app::health_component_t>().value, 7.f);
 #endif
 }
 

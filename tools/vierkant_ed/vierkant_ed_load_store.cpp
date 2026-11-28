@@ -532,8 +532,7 @@ void VierkantEd::save_scene(std::filesystem::path path)
     m_scene_paths[m_scene_id] = project_key(path);
 
     // scene traversal
-    scene_data_t data;
-    data.name = m_scene->root()->name;
+    auto data = vierkant::create_scene_data(*m_scene->root(), m_render_camera.get());
     data.environment_path = m_scene_data.environment_path;
     data.environment_factor = m_scene->environment_factor;
 
@@ -551,141 +550,29 @@ void VierkantEd::save_scene(std::filesystem::path path)
     // imported images, referenced by their source-path (their pixels live in the texture-cache)
     for(const auto &[tex_id, key]: m_texture_paths) { data.texture_paths[tex_id] = key.generic_string(); }
 
-    // set of mesh-ids
-    std::unordered_set<vierkant::MeshId> mesh_ids;
-    std::map<vierkant::Object3D *, size_t> obj_to_node_index;
-
-    // bone-attached objects, paired with the nearest non-bone ancestor they are emitted under
-    std::vector<std::pair<vierkant::Object3D *, uint32_t>> bone_attachments;
-
-    vierkant::LambdaVisitor visitor;
-    visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
-        if(&obj == m_scene->root().get()) { return true; }
-
-        // editor-layer objects are tool-state, not scene-content. skip them and their subtrees.
-        if(obj.layers & vierkant::LAYER_EDITOR) { return false; }
-
-        // bone-objects mirror a mesh's skeleton and are re-created on demand, so they are not
-        // emitted. anything attached below them is ordinary content, so keep descending.
-        if(obj.has_component<vierkant::bone_component_t>()) { return true; }
-
-        auto node_index = static_cast<uint32_t>(data.nodes.size());
-        obj_to_node_index[&obj] = node_index;
-
-        scene_node_t &node = data.nodes.emplace_back();
-        node.name = obj.name;
-        node.enabled = obj.enabled;
-        if(const auto *obj_transform = obj.transform()) { node.transform = *obj_transform; }
-        node.transform_space = obj.transform_space();
-
-        // attached to a bone: anchor by bone-id and emit the node under the nearest non-bone ancestor,
-        // since the bones in between have no node to be a child of.
-        auto *ancestor = obj.parent();
-        if(const auto *bone_cmp = ancestor ? ancestor->get_component_ptr<vierkant::bone_component_t>() : nullptr)
-        {
-            node.bone_anchor = bone_cmp->node_id;
-            while(ancestor && ancestor->has_component<vierkant::bone_component_t>()) { ancestor = ancestor->parent(); }
-            if(ancestor) { bone_attachments.emplace_back(ancestor, node_index); }
-        }
-
-        if(auto *flags_cmp = obj.get_component_ptr<vierkant::subscene_component_t>())
-        {
-            if(flags_cmp->scene_id)
-            {
-                node.scene_id = flags_cmp->scene_id;
-
-                auto path_it = m_scene_paths.find(flags_cmp->scene_id);
-                if(path_it != m_scene_paths.end())
-                {
-                    data.scene_paths[flags_cmp->scene_id] = path_it->second.generic_string();
-                }
-
-                // handled as subscene, bail out
-                return false;
-            }
-        }
-
-        vierkant::for_each_component_type([&]<typename T>(std::type_identity<T>) {
-            if(const auto *cmp = obj.get_component_ptr<T>())
-            {
-                node.components.entries.emplace_back(std::in_place_type<T>, *cmp);
-            }
-        });
-
-        if(obj.has_component<vierkant::mesh_component_t>())
-        {
-            const auto &mesh_component = obj.get_component<vierkant::mesh_component_t>();
-            const auto &mesh = mesh_component.mesh;
-
-            if(!mesh_ids.contains(mesh->id))
-            {
-                if(const auto path_it = m_model_paths.find(mesh->id); path_it != m_model_paths.end())
-                {
-                    data.model_paths[mesh->id] = path_it->second.generic_string();
-                    mesh_ids.insert(mesh->id);
-                }
-            }
-        }
-        return true;
-    });
-
-    // add top-lvl scenegraph-nodes. children skipped above (editor-layer) have no node to point at.
-    for(const auto &child: m_scene->root()->children)
+    // paths of the sub-scenes and models the nodes reference
+    for(const auto &node: data.nodes)
     {
-        if(auto it = obj_to_node_index.find(child.get()); it != obj_to_node_index.end())
+        if(node.scene_id)
         {
-            data.scene_roots.push_back(static_cast<uint32_t>(it->second));
-        }
-    }
-
-    // the camera we look through, if it is one of this scene's own nodes. the editor-camera has no
-    // node (it is skipped above), and neither has a camera inside a sub-scene instance - both leave
-    // this absent, which loads as 'view through the editor-camera'.
-    if(const auto it = obj_to_node_index.find(m_render_camera.get()); it != obj_to_node_index.end())
-    {
-        data.active_camera = static_cast<uint32_t>(it->second);
-    }
-
-    visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
-        if(!obj_to_node_index.contains(&obj)) { return true; }
-
-        // skip object from sub-scenes
-        if(auto *flags_cmp = obj.get_component_ptr<vierkant::subscene_component_t>())
-        {
-            if(flags_cmp->scene_id) { return false; }
-        }
-        auto &node = data.nodes[obj_to_node_index[&obj]];
-        for(const auto &child: obj.children)
-        {
-            // children that were skipped above (editor-layer, bones) have no node to point at
-            if(auto it = obj_to_node_index.find(child.get()); it != obj_to_node_index.end())
+            if(auto it = m_scene_paths.find(*node.scene_id); it != m_scene_paths.end())
             {
-                node.children.push_back(it->second);
+                data.scene_paths[*node.scene_id] = it->second.generic_string();
             }
         }
-
-        if(auto *mesh_component = obj.get_component_ptr<vierkant::mesh_component_t>())
+        if(node.mesh_state)
         {
-            mesh_state_t mesh_state = {mesh_component->mesh->id, mesh_component->entry_indices,
-                                       mesh_component->material_ids, mesh_component->library};
-            node.mesh_state = mesh_state;
-        }
-        return true;
-    });
-
-    // link bone-attachments, the loop above only sees direct children
-    for(const auto &[ancestor, node_index]: bone_attachments)
-    {
-        if(auto it = obj_to_node_index.find(ancestor); it != obj_to_node_index.end())
-        {
-            data.nodes[it->second].children.push_back(node_index);
+            if(auto it = m_model_paths.find(node.mesh_state->mesh_id); it != m_model_paths.end())
+            {
+                data.model_paths[node.mesh_state->mesh_id] = it->second.generic_string();
+            }
         }
     }
 
     std::ofstream ofs(path.string());
     try
     {
-        vierkant_ed::save_scene_data(ofs, data);
+        vierkant::save_scene_data(ofs, data);
     } catch(std::exception &e) { spdlog::error(e.what()); }
 
     // path-backed images are reloadable from their source via the texture-cache, so the scene-bundle
@@ -698,8 +585,8 @@ void VierkantEd::save_scene(std::filesystem::path path)
     save_material_bundle(texture_bundle, material_path);
 }
 
-void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, bool clear_scene,
-                            vierkant::SceneId scene_id)
+void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_data_in, bool clear_scene,
+                             vierkant::SceneId scene_id)
 {
     auto start_time = std::chrono::high_resolution_clock::now();
 
@@ -712,7 +599,7 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
 
         struct scene_data_assets_t
         {
-            scene_data_t scene_data;
+            vierkant::scene_data_t scene_data;
             vierkant::SceneId scene_id;
             //! root-relative key of this scene's file; seeds the derived texture-bundle path.
             std::string scene_key;
@@ -720,7 +607,6 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
             std::unordered_map<vierkant::texture_key_t, vierkant::ImagePtr> gpu_textures;
             std::map<vierkant::TextureId, std::filesystem::path> texture_paths;
             std::unordered_map<vierkant::MeshId, vierkant::MeshPtr> meshes;
-            std::vector<vierkant::Object3DPtr> objects;
         };
         std::vector<scene_data_assets_t> scene_assets(1);
 
@@ -733,31 +619,18 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
                 scene_assets[0].scene_key = it->second.generic_string();
             }
 
-            // sub-scenes
-            std::deque<std::pair<vierkant::SceneId, std::string>> sub_scene_paths = {
-                    scene_assets[0].scene_data.scene_paths.begin(), scene_assets[0].scene_data.scene_paths.end()};
-
-            // iterate subscene-paths bfs
-            while(!sub_scene_paths.empty())
+            // sub-scenes. a path is kept even if its file fails to load, so a save keeps the reference.
+            auto sub_scenes = vierkant::load_sub_scenes(scene_assets[0].scene_data,
+                                                        [this](vierkant::SceneId id, const std::string &p) {
+                                                            m_scene_paths[id] = p;
+                                                            return load_scene_data(resolve(p));
+                                                        });
+            for(auto &sub_scene: sub_scenes)
             {
-                auto [id, p] = std::move(sub_scene_paths.front());
-                sub_scene_paths.pop_front();
-
-                m_scene_paths[id] = p;
-
-                if(auto sub_scene_data = load_scene_data(resolve(p)))
-                {
-                    auto &new_scene_asset = scene_assets.emplace_back();
-                    new_scene_asset.scene_data = std::move(*sub_scene_data);
-                    new_scene_asset.scene_id = id;
-                    new_scene_asset.scene_key = p;
-
-                    for(const auto &[sub_scene_id, sub_scene_path]: new_scene_asset.scene_data.scene_paths)
-                    {
-                        sub_scene_paths.emplace_back(sub_scene_id, sub_scene_path);
-                    }
-                }
-                else { spdlog::error("could not load sub-scene: {}", p); }
+                auto &new_scene_asset = scene_assets.emplace_back();
+                new_scene_asset.scene_data = std::move(sub_scene.scene_data);
+                new_scene_asset.scene_id = sub_scene.scene_id;
+                new_scene_asset.scene_key = std::move(sub_scene.path);
             }
             std::unordered_map<std::string, std::future<vierkant::model::load_mesh_result_t>> mesh_future_cache;
 
@@ -871,7 +744,7 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
             auto cube_result = load_mesh("cube");
             scene_assets[0].meshes[cube_result.mesh->id] = cube_result.mesh;
             scene_assets[0].material_data.materials[m_primitive_material.id] = m_primitive_material;
-            scene_node_t node = {};
+            vierkant::scene_node_t node = {};
             node.name = "cube";
             node.mesh_state = {vierkant::MeshId::from_name(node.name)};
             scene_assets[0].scene_data.nodes = {node};
@@ -880,146 +753,23 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
             m_scene_paths[scene_id] = s_default_scene_path;
         }
 
-        auto create_root_object = [this](const scene_data_t &scene_data,
-                                         const std::unordered_map<vierkant::MeshId, vierkant::MeshPtr> &meshes,
-                                         std::vector<vierkant::Object3DPtr> &out_objects) -> vierkant::Object3DPtr {
-            auto root = m_object_store->create_object();
-            root->name = scene_data.name;
-
-            // create objects for all nodes
-            for(const auto &node: scene_data.nodes)
+        auto done_cb = [this, scene_assets = std::move(scene_assets), clear_scene, start_time]() mutable {
+            // objects for all (sub-)scenes, with sub-scene instances attached
+            std::vector<vierkant::scene_source_t> sources;
+            for(const auto &asset: scene_assets)
             {
-                vierkant::Object3DPtr obj;
-
-                if(node.mesh_state && meshes.contains(node.mesh_state->mesh_id))
-                {
-                    const auto &mesh = meshes.at(node.mesh_state->mesh_id);
-                    obj = m_scene->create_mesh_object({mesh, node.mesh_state->entry_indices,
-                                                       node.mesh_state->material_ids, node.mesh_state->mesh_library});
-                }
-                else
-                {
-                    obj = m_object_store->create_object();
-                }
-                obj->name = node.name;
-                obj->enabled = node.enabled;
-                if(node.transform) { obj->set_transform(*node.transform); }
-                if(node.transform_space) { obj->set_transform_space(node.transform_space); }
-                for(const auto &cmp: node.components.entries)
-                {
-                    std::visit([&obj](const auto &c) { obj->add_component(c); }, cmp);
-                }
-
-                out_objects.push_back(obj);
+                sources.push_back({asset.scene_id, &asset.scene_data, &asset.meshes});
             }
+            auto scene_objects = vierkant::create_scene_objects(*m_scene, sources);
+            const auto &top_scene = scene_objects[0];
 
-            // recreate node-hierarchy
-            for(uint32_t i = 0; i < scene_data.nodes.size(); ++i)
-            {
-                for(const auto child_index: scene_data.nodes[i].children)
-                {
-                    out_objects[i]->add_child(out_objects[child_index]);
-                }
-            }
-
-            // re-attach bone-anchored objects. the save-rule linked them to the mesh-object,
-            // so their current parent is the object owning the skeleton.
-            for(uint32_t i = 0; i < scene_data.nodes.size(); ++i)
-            {
-                const auto &node = scene_data.nodes[i];
-                if(!node.bone_anchor) { continue; }
-
-                vierkant::Object3D *bone_object = nullptr;
-
-                if(auto *mesh_object = out_objects[i]->parent())
-                {
-                    m_scene->ensure_bone_mirror(*mesh_object);
-                    bone_object = vierkant::bone_object_by_id(*mesh_object, *node.bone_anchor);
-                }
-                if(bone_object) { bone_object->add_child(out_objects[i]); }
-                else { spdlog::warn("could not resolve bone-anchor for node: {}", node.name); }
-            }
-
-            // add scene-roots
-            for(auto idx: scene_data.scene_roots)
-            {
-                if(idx < out_objects.size()) { root->add_child(out_objects[idx]); }
-                else
-                {
-                    spdlog::error("scene_data corrupted: index {}", idx);
-                }
-            }
-            return root;
-        };
-
-        auto done_cb = [this, scene_assets = std::move(scene_assets), create_root_object, clear_scene,
-                        start_time]() mutable {
-            // root nodes for all (sub-)scenes
-            std::vector<vierkant::Object3DPtr> root_objects(scene_assets.size());
-
-            // map scene-ids to their root-objects
-            std::unordered_map<vierkant::SceneId, vierkant::Object3DPtr> scene_root_map;
-
-            for(uint32_t i = 0; i < scene_assets.size(); ++i)
-            {
-                root_objects[i] =
-                        create_root_object(scene_assets[i].scene_data, scene_assets[i].meshes, scene_assets[i].objects);
-                scene_root_map[scene_assets[i].scene_id] = root_objects[i];
-                auto &cmp = root_objects[i]->add_component<vierkant::subscene_component_t>();
-                cmp.scene_id = scene_assets[i].scene_id;
-            }
-
-            for(uint32_t i = 0; i < scene_assets.size(); ++i)
-            {
-                auto &scene_asset = scene_assets[i];
-
-                // stable key for the containing scene: the top-scene's SceneId is random per load, so
-                // anchor its instances to a fixed sentinel; sub-scenes use their (stable) file SceneId.
-                const std::string containing_key = (i == 0) ? std::string("root") : scene_asset.scene_id.str();
-
-                // connect sub-scenes to nodes
-                for(uint32_t j = 0; j < scene_asset.scene_data.nodes.size(); ++j)
-                {
-                    const auto &node = scene_asset.scene_data.nodes[j];
-
-                    if(node.scene_id)
-                    {
-                        // a sub-scene that failed to load leaves the slot empty, but keep the flag below
-                        // so the reference survives a save-roundtrip instead of being silently dropped.
-                        if(auto root_it = scene_root_map.find(*node.scene_id); root_it != scene_root_map.end())
-                        {
-                            const auto &children = root_it->second->children;
-
-                            // clone into this instance-slot. deriving new body-ids from a stable per-slot seed
-                            // keeps them constant across reloads, so constraints referencing this sub-scene's
-                            // bodies (incl. from the enclosing scene) keep resolving after save/load.
-                            const std::string instance_seed = containing_key + "/" + std::to_string(j);
-                            for(auto clones = vierkant::clone_objects(
-                                        *m_object_store, {children.begin(), children.end()}, instance_seed);
-                                const auto &child: clones)
-                            {
-                                scene_asset.objects[j]->add_child(child);
-                            }
-                        }
-                        else
-                        {
-                            spdlog::error("node '{}': missing sub-scene {}", node.name, node.scene_id->str());
-                        }
-
-                        // flag object to contain a sub-scene
-                        auto &cmp = scene_asset.objects[j]->add_component<vierkant::subscene_component_t>();
-                        cmp.scene_id = *node.scene_id;
-                    }
-                }
-            }
-
-            if(root_objects[0])
+            if(top_scene.root)
             {
                 if(clear_scene)
                 {
                     m_render_camera = m_editor_camera;
                     m_scene->clear();
-                    for(const auto children = root_objects[0]->children; const auto &child: children)
+                    for(const auto children = top_scene.root->children; const auto &child: children)
                     {
                         m_scene->add_object(child);
                     }
@@ -1027,7 +777,7 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
                     // the editor-camera, which is what an absent or unresolvable index means.
                     if(const auto &active_camera = scene_assets[0].scene_data.active_camera)
                     {
-                        const auto &objects = scene_assets[0].objects;
+                        const auto &objects = top_scene.objects;
                         vierkant::Object3DPtr cam;
                         if(*active_camera < objects.size()) { cam = objects[*active_camera]; }
 
@@ -1040,7 +790,7 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
                     }
 
                     m_scene_id = scene_assets[0].scene_id;
-                    m_scene->root()->name = root_objects[0]->name.empty() ? "scene" : root_objects[0]->name;
+                    m_scene->root()->name = top_scene.root->name.empty() ? "scene" : top_scene.root->name;
                     m_scene->environment_factor = scene_assets[0].scene_data.environment_factor;
 
                     // reset host-side store; the GPU store is pruned below once the new scene is assembled
@@ -1049,7 +799,7 @@ void VierkantEd::build_scene(const std::optional<scene_data_t> &scene_data_in, b
                 }
                 else
                 {
-                    m_scene->add_object(root_objects[0]);
+                    m_scene->add_object(top_scene.root);
                 }
 
                 const auto &provider = m_scene->asset_provider();
@@ -1229,7 +979,7 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
     return result;
 }
 
-std::optional<scene_data_t> VierkantEd::load_scene_data(const std::filesystem::path &path)
+std::optional<vierkant::scene_data_t> VierkantEd::load_scene_data(const std::filesystem::path &path)
 {
     // create and open a character archive for input
     std::ifstream file_stream(path.string());
@@ -1237,7 +987,7 @@ std::optional<scene_data_t> VierkantEd::load_scene_data(const std::filesystem::p
     if(file_stream.is_open())
     {
         spdlog::debug("loading scene: {}", path.string());
-        return vierkant_ed::load_scene_data(file_stream);
+        return vierkant::load_scene_data(file_stream);
     }
     return {};
 }
@@ -1358,7 +1108,7 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
                 {
                     vierkant::MeshId mesh_id;
                     m_scene_data.model_paths = {{mesh_id, project_key(f)}};
-                    scene_node_t node = {};
+                    vierkant::scene_node_t node = {};
                     node.name = std::filesystem::path(f).filename().string();
                     node.mesh_state = {mesh_id};
                     m_scene_data.nodes = {node};
