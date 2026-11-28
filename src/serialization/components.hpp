@@ -67,7 +67,7 @@ template<class Archive>
 void serialize(Archive &archive, vierkant::texture_data_t &tex_data)
 {
     archive(cereal::make_nvp("texture_id", tex_data.texture_id), cereal::make_nvp("sampler_id", tex_data.sampler_id),
-            cereal::make_nvp("texture_transform", tex_data.texture_transform));
+            cereal::make_optional_nvp("texture_transform", tex_data.texture_transform));
 }
 
 template<class Archive>

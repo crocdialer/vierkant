@@ -886,6 +886,64 @@ TEST(PhysicsContext, velocity_serialization)
     EXPECT_EQ(loaded.mass, cmp.mass);
 }
 
+TEST(PhysicsContext, optional_serialization)
+{
+    // empty optionals are absent, present ones are unwrapped
+    auto write = [](const auto &in) {
+        std::stringstream ss;
+        {
+            cereal::JSONOutputArchive archive(ss);
+            archive(cereal::make_nvp("cmp", in));
+        }
+        return ss.str();
+    };
+    auto read = [](const std::string &json, auto &out) {
+        std::stringstream ss(json);
+        cereal::JSONInputArchive archive(ss);
+        archive(cereal::make_nvp("cmp", out));
+    };
+    auto parse = [](const std::string &json) {
+        auto doc = std::make_unique<CEREAL_RAPIDJSON_NAMESPACE::Document>();
+        doc->Parse(json.c_str());
+        return doc;
+    };
+
+    vierkant::physics_component_t phys = {.shape = collision::mesh_t{}, .mass = 1.f};
+    std::string json = write(phys);
+    EXPECT_EQ(json.find("nullopt"), std::string::npos) << json;
+    EXPECT_FALSE((*parse(json))["cmp"].HasMember("shape_transform"));
+
+    phys.shape = collision::mesh_t{.entry_indices = std::unordered_set<uint32_t>{1, 2}};
+    phys.shape_transform = vierkant::transform_t{.translation = {1.f, 2.f, 3.f}};
+    json = write(phys);
+    EXPECT_EQ(json.find("nullopt"), std::string::npos) << json;
+    EXPECT_TRUE((*parse(json))["cmp"]["shape_transform"].HasMember("translation"));
+    vierkant::physics_component_t phys_loaded = {};
+    read(json, phys_loaded);
+    EXPECT_EQ(std::get<collision::mesh_t>(phys_loaded.shape), std::get<collision::mesh_t>(phys.shape));
+    EXPECT_EQ(phys_loaded.shape_transform, phys.shape_transform);
+
+    // a missing key loads as empty
+    phys.shape_transform = {};
+    read(write(phys), phys_loaded);
+    EXPECT_FALSE(phys_loaded.shape_transform);
+
+    vierkant::emitter_component_t emitter = {.speed = glm::vec2(1.f, 2.f)};
+    json = write(emitter);
+    EXPECT_EQ(json.find("nullopt"), std::string::npos) << json;
+    EXPECT_FALSE((*parse(json))["cmp"].HasMember("lifetime"));
+    EXPECT_TRUE((*parse(json))["cmp"]["speed"].HasMember("x"));
+
+    vierkant::texture_data_t tex = {.texture_transform = glm::mat4(2.f)};
+    json = write(tex);
+    EXPECT_EQ(json.find("nullopt"), std::string::npos) << json;
+    vierkant::texture_data_t tex_loaded = {};
+    read(json, tex_loaded);
+    EXPECT_EQ(tex_loaded.texture_transform, tex.texture_transform);
+    tex.texture_transform = {};
+    EXPECT_EQ(write(tex).find("nullopt"), std::string::npos);
+}
+
 TEST(PhysicsContext, mode_on_disabled_object)
 {
     std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
