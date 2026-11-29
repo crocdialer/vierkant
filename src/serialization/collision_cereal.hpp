@@ -36,7 +36,7 @@ void serialize(Archive &archive, vierkant::collision::capsule_t &s)
 template<class Archive>
 void serialize(Archive &archive, vierkant::collision::mesh_t &s)
 {
-    archive(cereal::make_nvp("mesh_id", s.mesh_id), cereal::make_nvp("entry_indices", s.entry_indices),
+    archive(cereal::make_nvp("mesh_id", s.mesh_id), cereal::make_optional_nvp("entry_indices", s.entry_indices),
             cereal::make_nvp("library", s.library), cereal::make_nvp("convex_hull", s.convex_hull),
             cereal::make_nvp("lod_bias", s.lod_bias));
 }
@@ -154,7 +154,7 @@ template<class Archive>
 void serialize(Archive &archive, vierkant::physics_component_t &c)
 {
     archive(cereal::make_optional_nvp("body_id", c.body_id), cereal::make_nvp("shape", c.shape),
-            cereal::make_nvp("shape_transform", c.shape_transform), cereal::make_nvp("mass", c.mass),
+            cereal::make_optional_nvp("shape_transform", c.shape_transform), cereal::make_nvp("mass", c.mass),
             cereal::make_nvp("friction", c.friction), cereal::make_nvp("restitution", c.restitution),
             cereal::make_nvp("linear_damping", c.linear_damping),
             cereal::make_nvp("angular_damping", c.angular_damping),

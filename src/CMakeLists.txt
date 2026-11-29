@@ -30,6 +30,18 @@ add_library(${LIB_NAME} ${LIB_TYPE} ${FOLDER_SOURCES} ${FOLDER_HEADERS} ${VENDOR
 add_dependencies(${LIB_NAME} slang_shaders)
 target_link_libraries(${LIB_NAME} ${LIBS})
 
+# PUBLIC: the lib, the tools, the tests and the app must all see the same component list
+if (VIERKANT_EXTRA_COMPONENTS_HEADER)
+    target_compile_definitions(${LIB_NAME} PUBLIC
+            "VIERKANT_EXTRA_COMPONENTS_HEADER=\"${VIERKANT_EXTRA_COMPONENTS_HEADER}\""
+            "VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER=\"${VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER}\"")
+endif ()
+# optional, draw code for the app components in the inspector
+if (VIERKANT_EXTRA_COMPONENTS_UI_HEADER)
+    target_compile_definitions(${LIB_NAME} PUBLIC
+            "VIERKANT_EXTRA_COMPONENTS_UI_HEADER=\"${VIERKANT_EXTRA_COMPONENTS_UI_HEADER}\"")
+endif ()
+
 # native gamepad-backend (gamepad_xinput.cpp)
 if (WIN32)
     target_link_libraries(${LIB_NAME} xinput)

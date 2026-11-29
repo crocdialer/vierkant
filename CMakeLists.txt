@@ -73,6 +73,17 @@ option(BUILD_VIERKANT_EXAMPLES "Build Examples" ON)
 option(BUILD_VIERKANT_TOOLS "Build Tools (vierkant_ed, cache_4km, pbr_thumbnailer)" ON)
 option(BUILD_SPIRV_DEBUG_SYMBOLS "Build SPIRV debug symbols" OFF)
 
+# app components, saved with the vierkant ones. see include/vierkant/serializable_components.hpp
+set(VIERKANT_EXTRA_COMPONENTS_HEADER "" CACHE FILEPATH "header with app components and their traits, no cereal")
+set(VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER "" CACHE FILEPATH "header with serialize() for the app components")
+if (NOT VIERKANT_EXTRA_COMPONENTS_HEADER STREQUAL "" AND VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER STREQUAL "")
+    message(FATAL_ERROR "VIERKANT_EXTRA_COMPONENTS_HEADER needs VIERKANT_EXTRA_COMPONENTS_SERIALIZATION_HEADER")
+endif ()
+set(VIERKANT_EXTRA_COMPONENTS_UI_HEADER "" CACHE FILEPATH "optional header with draw_component_ui() for the app components")
+if (NOT VIERKANT_EXTRA_COMPONENTS_UI_HEADER STREQUAL "" AND VIERKANT_EXTRA_COMPONENTS_HEADER STREQUAL "")
+    message(FATAL_ERROR "VIERKANT_EXTRA_COMPONENTS_UI_HEADER needs VIERKANT_EXTRA_COMPONENTS_HEADER")
+endif ()
+
 if (MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE INTERNAL "")
 endif ()

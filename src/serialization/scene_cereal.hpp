@@ -2,10 +2,14 @@
 
 #include <cereal/types/unordered_set.hpp>// scene_node_t::entry_indices
 
-#include "scene_data.hpp"
 #include <serialization/animation_cereal.hpp>
 #include <serialization/collision_cereal.hpp>
+#include <serialization/component_list_json.hpp>
 #include <serialization/components.hpp>
+#include <vierkant/scene_data.hpp>
+
+namespace vierkant
+{
 
 template<class Archive>
 void serialize(Archive &ar, mesh_state_t &mesh_state)
@@ -25,14 +29,17 @@ void serialize(Archive &ar, scene_node_t &scene_node)
        cereal::make_optional_nvp("children", scene_node.children),
        cereal::make_optional_nvp("scene_id", scene_node.scene_id),
        cereal::make_optional_nvp("mesh_state", scene_node.mesh_state),
-       cereal::make_optional_nvp("animation_state", scene_node.animation_state),
-       cereal::make_optional_nvp("physics_state", scene_node.physics_state),
-       cereal::make_optional_nvp("constraints", scene_node.constraints),
-       cereal::make_optional_nvp("camera_state", scene_node.camera_state),
-       cereal::make_optional_nvp("light_state", scene_node.light_state),
-       cereal::make_optional_nvp("emitter_state", scene_node.emitter_state),
-       cereal::make_optional_nvp("lifetime_state", scene_node.lifetime_state),
        cereal::make_optional_nvp("bone_anchor", scene_node.bone_anchor));
+
+    // an empty list is not written
+    if constexpr(Archive::is_saving::value)
+    {
+        if(!scene_node.components.entries.empty()) { ar(cereal::make_nvp("components", scene_node.components)); }
+    }
+    else
+    {
+        ar(cereal::make_optional_nvp("components", scene_node.components));
+    }
 }
 
 template<class Archive>
@@ -44,11 +51,12 @@ void serialize(Archive &ar, scene_data_t &scene_data)
        cereal::make_optional_nvp("scene_paths", scene_data.scene_paths),
        cereal::make_nvp("model_paths", scene_data.model_paths),
        cereal::make_optional_nvp("texture_paths", scene_data.texture_paths),
-       cereal::make_nvp("nodes", scene_data.nodes),
-       cereal::make_nvp("scene_roots", scene_data.scene_roots),
+       cereal::make_nvp("nodes", scene_data.nodes), cereal::make_nvp("scene_roots", scene_data.scene_roots),
        cereal::make_optional_nvp("material_bundle_path", scene_data.material_bundle_path),
        cereal::make_optional_nvp("lights", scene_data.lights),
        cereal::make_optional_nvp("materials", scene_data.materials),
        cereal::make_optional_nvp("texture_samplers", scene_data.texture_samplers),
        cereal::make_optional_nvp("active_camera", scene_data.active_camera));
 }
+
+}// namespace vierkant

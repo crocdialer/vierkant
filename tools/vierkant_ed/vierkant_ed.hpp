@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "scene_data.hpp"
+#include <vierkant/scene_data.hpp>
 #include <crocore/Application.hpp>
 #include <cereal/types/memory.hpp>// OrbitCameraPtr / FlyCameraPtr
 
@@ -244,9 +244,10 @@ private:
 
     void save_scene(std::filesystem::path path = {});
 
-    static std::optional<scene_data_t> load_scene_data(const std::filesystem::path &path = s_default_scene_path);
+    static std::optional<vierkant::scene_data_t>
+    load_scene_data(const std::filesystem::path &path = s_default_scene_path);
 
-    void build_scene(const std::optional<scene_data_t> &scene_data, bool import = false,
+    void build_scene(const std::optional<vierkant::scene_data_t> &scene_data, bool import = false,
                      vierkant::SceneId scene_id = {});
 
     struct overlay_assets_t
@@ -363,7 +364,7 @@ private:
     std::shared_mutex m_log_queue_mutex, m_mutex_semaphore_submit;
     std::map<std::string, std::shared_ptr<spdlog::logger>> _loggers;
 
-    scene_data_t m_scene_data;
+    vierkant::scene_data_t m_scene_data;
 
     //! scene-level CPU opacity-micromap cache; accumulated across loaded meshes and
     //! handed (non-owning) to the path-tracer via settings.omm_cache
@@ -381,7 +382,7 @@ private:
     vierkant::SceneId m_scene_id;
 };
 
-#include "scene_cereal.hpp"
+#include <serialization/components.hpp>
 
 template<class Archive>
 void serialize(Archive &ar, VierkantEd::settings_t &settings)

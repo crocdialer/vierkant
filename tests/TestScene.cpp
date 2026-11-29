@@ -2,6 +2,7 @@
 #include <vierkant/Scene.hpp>
 
 #include <cereal/archives/json.hpp>
+#include <serialization/component_list_json.hpp>
 #include <serialization/components.hpp>
 #include <serialization/optional_nvp_json.hpp>
 #include <vierkant/physics_context.hpp>
@@ -356,6 +357,124 @@ TEST(Scene, emitter_lifetime_serialization)
     EXPECT_EQ(old_loaded.direction, glm::vec3(0.f, 1.f, 0.f));
     EXPECT_EQ(old_loaded.cone_angle, 0.f);
     EXPECT_FALSE(old_loaded.angular_speed);
+}
+
+TEST(Scene, component_list_serialization)
+{
+    auto write = [](const component_list_t &in) {
+        std::stringstream ss;
+        {
+            cereal::JSONOutputArchive archive(ss);
+            archive(cereal::make_nvp("cmp", in));
+        }
+        return ss.str();
+    };
+    auto read = [](const std::string &json) {
+        std::stringstream ss(json);
+        component_list_t out;
+        cereal::JSONInputArchive archive(ss);
+        archive(cereal::make_nvp("cmp", out));
+        return out;
+    };
+
+    const auto light_id = LightId::random();
+    component_list_t list;
+    list.entries = {animation_component_t{.index = 2},
+                    physics_component_t{.mass = 3.f},
+                    constraint_component_t{.body_constraints = {{}}},
+                    camera_component_t{.projection = camera_component_t::ORTHO},
+                    lightsource_component_t{.light_id = light_id},
+                    emitter_component_t{.rate = 4.0},
+                    lifetime_component_t{.remaining = 2.5}};
+
+    // one object, keyed by component-id
+    const std::string json = write(list);
+    CEREAL_RAPIDJSON_NAMESPACE::Document doc;
+    doc.Parse(json.c_str());
+    ASSERT_TRUE(doc["cmp"].IsObject());
+    std::vector<std::string> keys;
+    for(const auto &m: doc["cmp"].GetObject()) { keys.emplace_back(m.name.GetString()); }
+    EXPECT_EQ(keys, (std::vector<std::string>{"animation", "physics", "constraint", "camera", "lightsource", "emitter",
+                                              "lifetime"}));
+
+    auto expect_loaded = [&](const component_list_t &loaded) {
+        ASSERT_EQ(loaded.entries.size(), list.entries.size());
+        for(size_t i = 0; i < list.entries.size(); ++i)
+        {
+            EXPECT_EQ(loaded.entries[i].index(), list.entries[i].index());
+        }
+        EXPECT_EQ(std::get<animation_component_t>(loaded.entries[0]).index, 2);
+        EXPECT_EQ(std::get<physics_component_t>(loaded.entries[1]).mass, 3.f);
+        EXPECT_EQ(std::get<constraint_component_t>(loaded.entries[2]).body_constraints.size(), 1);
+        EXPECT_EQ(std::get<camera_component_t>(loaded.entries[3]).projection, camera_component_t::ORTHO);
+        EXPECT_EQ(std::get<lightsource_component_t>(loaded.entries[4]).light_id, light_id);
+        EXPECT_EQ(std::get<emitter_component_t>(loaded.entries[5]).rate, 4.0);
+        EXPECT_EQ(std::get<lifetime_component_t>(loaded.entries[6]).remaining, 2.5);
+        EXPECT_EQ(write(loaded), json);
+    };
+    expect_loaded(read(json));
+
+    // unknown ids are skipped, the entries after them still load
+    auto &alloc = doc.GetAllocator();
+    CEREAL_RAPIDJSON_NAMESPACE::Value with_unknown(CEREAL_RAPIDJSON_NAMESPACE::kObjectType);
+    for(auto &m: doc["cmp"].GetObject())
+    {
+        with_unknown.AddMember(CEREAL_RAPIDJSON_NAMESPACE::Value(m.name, alloc),
+                               CEREAL_RAPIDJSON_NAMESPACE::Value(m.value, alloc), alloc);
+        // each followed by a known entry, so a wrong skip loses a component
+        if(m.name == "animation")
+        {
+            CEREAL_RAPIDJSON_NAMESPACE::Value obj(CEREAL_RAPIDJSON_NAMESPACE::kObjectType);
+            obj.AddMember("x", 1, alloc);
+            with_unknown.AddMember("app_object", obj, alloc);
+        }
+        else if(m.name == "camera")
+        {
+            CEREAL_RAPIDJSON_NAMESPACE::Value arr(CEREAL_RAPIDJSON_NAMESPACE::kArrayType);
+            arr.PushBack(1, alloc).PushBack(2, alloc);
+            with_unknown.AddMember("app_array", arr, alloc);
+        }
+    }
+    doc["cmp"] = with_unknown;
+    CEREAL_RAPIDJSON_NAMESPACE::StringBuffer buffer;
+    CEREAL_RAPIDJSON_NAMESPACE::Writer<CEREAL_RAPIDJSON_NAMESPACE::StringBuffer> writer(buffer);
+    doc.Accept(writer);
+    ASSERT_NE(std::string(buffer.GetString()).find("app_array"), std::string::npos);
+    expect_loaded(read(buffer.GetString()));
+}
+
+TEST(Scene, component_hooks)
+{
+    auto scene = vierkant::Scene::create();
+    auto obj = scene->create_object();
+
+    // default: has_component / add_component
+    EXPECT_FALSE(component_exists<lifetime_component_t>(*obj));
+    component_add<lifetime_component_t>(*obj);
+    EXPECT_TRUE(component_exists<lifetime_component_t>(*obj));
+
+    // physics: added with mode UPDATE, a pending removal counts as gone
+    EXPECT_FALSE(component_exists<physics_component_t>(*obj));
+    component_add<physics_component_t>(*obj);
+    EXPECT_EQ(obj->get_component<physics_component_t>().mode, physics_component_t::UPDATE);
+    EXPECT_TRUE(component_exists<physics_component_t>(*obj));
+    obj->get_component<physics_component_t>().mode = physics_component_t::REMOVE;
+    EXPECT_TRUE(obj->has_component<physics_component_t>());
+    EXPECT_FALSE(component_exists<physics_component_t>(*obj));
+
+    // lightsource: marks the light dirty
+    component_add<lightsource_component_t>(*obj);
+    EXPECT_TRUE(obj->has_component<lightsource_component_t>());
+    ASSERT_TRUE(obj->has_component<flag_component_t>());
+    EXPECT_TRUE(obj->get_component<flag_component_t>().flags & flag_component_t::DIRTY_LIGHT);
+
+    EXPECT_FALSE(component_addable<animation_component_t>);
+    EXPECT_FALSE(component_addable<constraint_component_t>);
+    EXPECT_FALSE(component_addable<camera_component_t>);
+    EXPECT_TRUE(component_addable<physics_component_t>);
+    EXPECT_TRUE(component_addable<lightsource_component_t>);
+    EXPECT_TRUE(component_addable<emitter_component_t>);
+    EXPECT_TRUE(component_addable<lifetime_component_t>);
 }
 
 namespace

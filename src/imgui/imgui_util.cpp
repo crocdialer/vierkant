@@ -15,6 +15,12 @@
 #include "imgui_internal.h"
 #include <vierkant/Visitor.hpp>
 #include <vierkant/punctual_light.hpp>
+#include <vierkant/serializable_components.hpp>
+
+// draw_component_ui() for app components, see CMakeLists.txt
+#ifdef VIERKANT_EXTRA_COMPONENTS_UI_HEADER
+#include VIERKANT_EXTRA_COMPONENTS_UI_HEADER
+#endif
 
 using namespace crocore;
 
@@ -1671,43 +1677,30 @@ void draw_selection_ui(const vierkant::ScenePtr &scene, const std::set<vierkant:
     draw_material_assign_ui(scene, collect_mesh_objects(selection));
 }
 
-//! a component the inspector can add
-struct addable_component_t
-{
-    const char *name;
-    bool (*has)(const Object3DPtr &);
-    void (*add)(const Object3DPtr &);
-};
-
-static bool has_physics_component(const Object3DPtr &object)
-{
-    // a pending removal counts as gone
-    auto *phys_cmp = object->get_component_ptr<vierkant::physics_component_t>();
-    return phys_cmp && phys_cmp->mode != physics_component_t::REMOVE;
-}
-
-static const addable_component_t addable_components[] = {
-        {"lightsource", [](const Object3DPtr &o) { return o->has_component<vierkant::lightsource_component_t>(); },
-         [](const Object3DPtr &o) {
-             o->add_component<vierkant::lightsource_component_t>();
-             mark_dirty(o, flag_component_t::DIRTY_LIGHT);
-         }},
-        {"lifetime", [](const Object3DPtr &o) { return o->has_component<vierkant::lifetime_component_t>(); },
-         [](const Object3DPtr &o) { o->add_component<vierkant::lifetime_component_t>(); }},
-        {"emitter", [](const Object3DPtr &o) { return o->has_component<vierkant::emitter_component_t>(); },
-         [](const Object3DPtr &o) { o->add_component<vierkant::emitter_component_t>(); }},
-        {"physics", has_physics_component,
-         [](const Object3DPtr &o) {
-             o->add_component<vierkant::physics_component_t>().mode = physics_component_t::UPDATE;
-         }},
-};
-
 //! checked checkbox for a present component, returns false once unchecked
 static bool keep_component(const char *label)
 {
     bool keep = true;
     ImGui::Checkbox(label, &keep);
     return keep;
+}
+
+//! app component: a remove-checkbox, then draw_component_ui(T &) if the UI header has one
+template<typename T>
+static void draw_extra_component_ui(Object3D &object)
+{
+    if(!component_exists<T>(object)) { return; }
+    if(!keep_component(component_traits<T>::id))
+    {
+        object.remove_component<T>();
+        return;
+    }
+    if constexpr(requires(T &cmp) { draw_component_ui(cmp); })
+    {
+        ImGui::PushID(component_traits<T>::id);
+        draw_component_ui(object.get_component<T>());
+        ImGui::PopID();
+    }
 }
 
 void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
@@ -1791,13 +1784,18 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
     }
 
     // components: listed below when present, unchecking removes them
-    if(std::ranges::any_of(addable_components, [&object](const auto &c) { return !c.has(object); }) &&
-       ImGui::BeginCombo("##add_component", "add component"))
+    bool can_add = false;
+    for_each_component_type([&]<typename T>(std::type_identity<T>) {
+        can_add |= component_addable<T> && !component_exists<T>(*object);
+    });
+    if(can_add && ImGui::BeginCombo("##add_component", "add component"))
     {
-        for(const auto &c: addable_components)
-        {
-            if(!c.has(object) && ImGui::Selectable(c.name)) { c.add(object); }
-        }
+        for_each_component_type([&]<typename T>(std::type_identity<T>) {
+            if(component_addable<T> && !component_exists<T>(*object) && ImGui::Selectable(component_traits<T>::id))
+            {
+                component_add<T>(*object);
+            }
+        });
         ImGui::EndCombo();
     }
 
@@ -1920,7 +1918,7 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
     }
 
     // physics-component: removal is deferred, the PhysicsScene releases the body first
-    bool has_physics = has_physics_component(object);
+    bool has_physics = component_exists<vierkant::physics_component_t>(*object);
     if(has_physics && !keep_component("physics"))
     {
         object->get_component<vierkant::physics_component_t>().mode = physics_component_t::REMOVE;
@@ -2374,6 +2372,9 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
             ImGui::TreePop();
         }
     }
+
+    // app components
+    [&]<typename... Ts>(type_list<Ts...>) { (draw_extra_component_ui<Ts>(*object), ...); }(extra_components_t{});
 
     // check for a mesh-component
     if(object->has_component<vierkant::mesh_component_t>())

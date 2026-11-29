@@ -121,6 +121,8 @@ public:
 
     [[nodiscard]] inline const std::shared_ptr<entt::registry> &registry() const { return m_object_store->registry(); }
 
+    [[nodiscard]] const std::shared_ptr<vierkant::ObjectStore> &object_store() const { return m_object_store; }
+
     /**
     * @brief   'create_mesh_object' is a factory to create an Object3D containing a mesh.
     *
