@@ -34,6 +34,9 @@ struct heap_block_layout_t
         //! byte-offset and array-stride in the sampler-block, combined image-samplers only
         uint32_t sampler_offset = 0;
         uint32_t sampler_stride = 0;
+
+        //! byte-offset of the data in the resource-block, inline uniform-blocks only
+        uint32_t data_offset = 0;
     };
     std::vector<binding_t> bindings;
 
