@@ -31,8 +31,16 @@ struct ubo_t
 
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint4> out_values;
 
+struct inline_t
+{
+    uint4 value;
+
+    //! loaded whole, its columns are strided in memory
+    float4x4 m;
+};
+
 // set-path: inline uniform-block, heap-path: data inside the heap-block
-[[vk::binding(8, 0)]] ConstantBuffer<ubo_t> inline_block;
+[[vk::binding(8, 0)]] ConstantBuffer<inline_t> inline_block;
 
 [[vk::binding(9, 0)]] Texture2D<float4> textures[];
 
@@ -55,4 +63,7 @@ void main()
     out_values[8] = inline_block.value;
 
     for(uint i = 0; i < params.num_textures; ++i) { out_values[9 + i] = asuint(textures[i].Load(int3(0, 0, 0))); }
+
+    float4x4 m = inline_block.m;
+    for(uint r = 0; r < 4; ++r) { out_values[9 + params.num_textures + r] = asuint(m[r]); }
 }

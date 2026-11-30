@@ -10,7 +10,7 @@ namespace
 {
 
 constexpr uint32_t num_textures = 3;
-constexpr uint32_t num_values = 9 + num_textures;
+constexpr uint32_t num_values = 9 + num_textures + 4;
 
 using values_t = std::array<glm::uvec4, num_values>;
 
@@ -68,7 +68,8 @@ scene_t create_scene(const vierkant::DevicePtr &device, const glm::uvec4 &ubo_va
     auto &descriptors = ret.descriptors;
 
     // uniform- and storage-buffer, read at a non-zero offset. offset 0 holds a different value.
-    auto ubo_offset = limits.minUniformBufferOffsetAlignment;
+    // at least one element, the alignment can be as small as 4 bytes
+    auto ubo_offset = std::max<VkDeviceSize>(limits.minUniformBufferOffsetAlignment, sizeof(glm::uvec4));
     std::vector<glm::uvec4> ubo_data(2 * ubo_offset / sizeof(glm::uvec4), glm::uvec4(0xdead));
     ubo_data[ubo_offset / sizeof(glm::uvec4)] = ubo_value;
     auto ubo =
@@ -78,7 +79,7 @@ scene_t create_scene(const vierkant::DevicePtr &device, const glm::uvec4 &ubo_va
     descriptors[0].buffer_ranges = {{ubo_offset, sizeof(glm::uvec4)}};
     ret.expected[0] = ubo_value;
 
-    auto ssbo_offset = limits.minStorageBufferOffsetAlignment;
+    auto ssbo_offset = std::max<VkDeviceSize>(limits.minStorageBufferOffsetAlignment, sizeof(glm::uvec4));
     glm::uvec4 ssbo_value = ubo_value + 1u;
     std::vector<glm::uvec4> ssbo_data(2 * ssbo_offset / sizeof(glm::uvec4) + 1, glm::uvec4(0xbeef));
     ssbo_data[ssbo_offset / sizeof(glm::uvec4)] = ssbo_value;
@@ -159,11 +160,21 @@ scene_t create_scene(const vierkant::DevicePtr &device, const glm::uvec4 &ubo_va
 
     // variable-count array
     // inline uniform-block
+    // a value, then a matrix with distinct floats. row r of the shader-matrix is floats r, r + 4, r + 8, r + 12.
     glm::uvec4 inline_value = ubo_value + 2u;
+    std::array<float, 16> inline_matrix;
+    for(uint32_t i = 0; i < 16; ++i) { inline_matrix[i] = static_cast<float>(100 * ubo_value.x + i); }
     descriptors[8] = {VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, VK_SHADER_STAGE_COMPUTE_BIT};
-    descriptors[8].inline_uniform_block.resize(sizeof(glm::uvec4));
+    descriptors[8].inline_uniform_block.resize(sizeof(glm::uvec4) + sizeof(inline_matrix));
     memcpy(descriptors[8].inline_uniform_block.data(), &inline_value, sizeof(glm::uvec4));
+    memcpy(descriptors[8].inline_uniform_block.data() + sizeof(glm::uvec4), inline_matrix.data(),
+           sizeof(inline_matrix));
     ret.expected[8] = inline_value;
+    for(uint32_t r = 0; r < 4; ++r)
+    {
+        ret.expected[9 + num_textures + r] = bits(glm::vec4(inline_matrix[r], inline_matrix[r + 4],
+                                                            inline_matrix[r + 8], inline_matrix[r + 12]));
+    }
 
     descriptors[9] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT};
     descriptors[9].variable_count = true;
@@ -230,13 +241,15 @@ TEST(HeapBlocks, Layout)
     EXPECT_THROW(vierkant::create_heap_block_layout(test_context.device, descriptors), std::runtime_error);
     descriptors.erase(3);
 
-    // inline uniform-blocks: raw data, aligned for uniform-buffer reads
+    // inline uniform-blocks: a buffer-descriptor, then the data, aligned for uniform-buffer reads
     const auto ubo_alignment = test_context.device->properties().core.limits.minUniformBufferOffsetAlignment;
     descriptors[2] = {VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, VK_SHADER_STAGE_COMPUTE_BIT};
     descriptors[2].inline_uniform_block.resize(20);
     layout = vierkant::create_heap_block_layout(test_context.device, descriptors);
-    EXPECT_EQ(layout.bindings[2].offset % ubo_alignment, 0);
-    EXPECT_GE(layout.bindings[2].stride, 20);
+    EXPECT_EQ(layout.bindings[2].offset % props.bufferDescriptorAlignment, 0);
+    EXPECT_EQ(layout.bindings[2].data_offset % ubo_alignment, 0);
+    EXPECT_GE(layout.bindings[2].data_offset, layout.bindings[2].offset + props.bufferDescriptorSize);
+    EXPECT_EQ(layout.num_bytes, layout.bindings[2].data_offset + 20);
     EXPECT_EQ(layout.alignment % ubo_alignment, 0);
 }
 

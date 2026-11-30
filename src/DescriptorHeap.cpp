@@ -37,7 +37,9 @@ DescriptorHeap::DescriptorHeap(const create_info_t &create_info) : m_device(crea
             {.type = DescriptorHeapType::RESOURCE,
              .num_bytes = create_info.resource_heap_size,
              .max_num_bytes = props.maxResourceHeapSize,
-             .heap_alignment = props.resourceHeapAlignment,
+             // inline uniform-block data is read through uniform-buffer descriptors
+             .heap_alignment = std::max(props.resourceHeapAlignment,
+                                        m_device->properties().core.limits.minUniformBufferOffsetAlignment),
              .reserved_range = props.minResourceHeapReservedRange,
              .range_alignment = std::max(props.imageDescriptorAlignment, props.bufferDescriptorAlignment),
              .suffix = "resource"},
@@ -69,6 +71,7 @@ DescriptorHeap::DescriptorHeap(const create_info_t &create_info) : m_device(crea
         buffer_info.num_bytes = num_bytes;
         buffer_info.alignment = static_cast<uint32_t>(p.heap_alignment);
         buffer_info.usage = VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        if(p.type == DescriptorHeapType::RESOURCE) { buffer_info.usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT; }
         buffer_info.mem_usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
         buffer_info.name = std::format("{}{}descriptor-heap ({})", create_info.name,
                                        create_info.name.empty() ? "" : " ", p.suffix);

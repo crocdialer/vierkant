@@ -24,7 +24,7 @@ VkSpirvResourceTypeFlagsEXT resource_mask(VkDescriptorType type)
         case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
             return VK_SPIRV_RESOURCE_TYPE_ACCELERATION_STRUCTURE_BIT_EXT;
 
-        // inline uniform-blocks are uniform-buffer data inside the resource-heap
+        // inline uniform-blocks are uniform-buffers into their data in the resource-block
         case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK: return VK_SPIRV_RESOURCE_TYPE_UNIFORM_BUFFER_BIT_EXT;
         default: break;
     }
@@ -96,17 +96,19 @@ heap_block_layout_t create_heap_block_layout(const vierkant::DevicePtr &device, 
         uint32_t size = is_image(desc.type) ? props.imageDescriptorSize : props.bufferDescriptorSize;
         uint32_t alignment = is_image(desc.type) ? props.imageDescriptorAlignment : props.bufferDescriptorAlignment;
 
-        if(desc.type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
-        {
-            // raw data, read as a uniform-buffer
-            b.count = 1;
-            size = static_cast<uint32_t>(desc.inline_uniform_block.size());
-            alignment = static_cast<uint32_t>(device->properties().core.limits.minUniformBufferOffsetAlignment);
-            ret.alignment = std::max(ret.alignment, alignment);
-        }
         b.offset = align_up(ret.num_bytes, alignment);
         b.stride = align_up(size, alignment);
         if(!b.variable_count) { ret.num_bytes = b.offset + b.count * b.stride; }
+
+        if(desc.type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
+        {
+            // a uniform-buffer descriptor, followed by its data
+            const auto ubo_alignment =
+                    static_cast<uint32_t>(device->properties().core.limits.minUniformBufferOffsetAlignment);
+            ret.alignment = std::max(ret.alignment, ubo_alignment);
+            b.data_offset = align_up(ret.num_bytes, ubo_alignment);
+            ret.num_bytes = b.data_offset + static_cast<uint32_t>(desc.inline_uniform_block.size());
+        }
 
         if(desc.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
         {
@@ -202,17 +204,9 @@ create_heap_mappings(const vierkant::DevicePtr &device, const std::vector<HeapBl
             mapping.bindingCount = 1;
             mapping.resourceMask = resource_mask(b.type);
 
-            // the pushed resource-offset is a byte-offset, used as-is by both sources
+            // the pushed resource-offset is a byte-offset, used as-is
             const uint32_t resource_push_offset = block_offset + offsetof(heap_block_ref_t, resource_offset);
 
-            if(b.type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
-            {
-                mapping.source = VK_DESCRIPTOR_MAPPING_SOURCE_RESOURCE_HEAP_DATA_EXT;
-                mapping.sourceData.heapData.heapOffset = b.offset;
-                mapping.sourceData.heapData.pushOffset = resource_push_offset;
-                ret.push_back(mapping);
-                continue;
-            }
             mapping.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_PUSH_INDEX_EXT;
 
             auto &push_index = mapping.sourceData.pushIndex;
@@ -333,8 +327,15 @@ heap_block_ref_t HeapBlockAllocator::write(const heap_block_layout_t &layout, co
             }
 
             case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
-                memcpy(block_data + b.offset, desc.inline_uniform_block.data(), desc.inline_uniform_block.size());
+            {
+                memcpy(block_data + b.data_offset, desc.inline_uniform_block.data(), desc.inline_uniform_block.size());
+                auto &address_range = address_ranges.emplace_back();
+                address_range.address = m_heap->buffer(DescriptorHeapType::RESOURCE)->device_address() +
+                                        ret.resource_offset + b.data_offset;
+                address_range.size = desc.inline_uniform_block.size();
+                add_resource(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, {.pAddressRange = &address_range}, b.offset);
                 break;
+            }
 
             case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
             {
