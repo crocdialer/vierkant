@@ -9,6 +9,7 @@
 
 #include <crocore/filesystem.hpp>
 #include <vierkant/imgui/imgui_util.h>
+#include <vierkant/imgui/view_gizmo.h>
 
 ImGuiFileDialog g_file_dialog;
 constexpr char g_imgui_file_dialog_load_key[] = "imgui_file_dialog_load_key";
@@ -706,34 +707,26 @@ void VierkantEd::create_ui()
 
         if(m_settings.ui_draw_view_controls)
         {
-            auto view = vierkant::mat4_cast(vierkant::camera::view_transform(m_render_camera.get()));
-            const glm::vec2 sz = {150, 150};
-            glm::vec2 pos = {(static_cast<float>(m_window->size().x) - sz.x) / 2.f, 0.f};
-            if(ImGuizmo::ViewManipulate(glm::value_ptr(view), 1.f, {pos.x, pos.y}, {sz.x, sz.y}, 0x00000000))
+            constexpr float radius = 60.f;
+            const glm::vec2 center = {static_cast<float>(m_window->size().x) / 2.f, radius};
+
+            // the camera-controls drive the editor-camera only
+            const auto result = vierkant::gui::view_gizmo("view_gizmo", m_render_camera->global_transform().rotation,
+                                                          center, radius, editor_camera_active());
+
+            auto apply = [&](auto &control, const glm::vec2 &sensitivity) {
+                if(result.drag != glm::vec2(0.f))
+                {
+                    control.orbit(-result.drag * sensitivity);
+                    if(control.transform_cb) { control.transform_cb(control.transform()); }
+                }
+                if(result.clicked_axis) { control.view_from(*result.clicked_axis); }
+            };
+
+            if(m_camera_control.current == m_camera_control.orbit) { apply(*m_camera_control.orbit, glm::vec2(1.f)); }
+            else
             {
-                auto transform = vierkant::inverse(vierkant::transform_cast(view));
-                glm::vec3 pitch_yaw = glm::eulerAngles(transform.rotation);
-
-                // account for roll and negative angles
-                auto sng_x = static_cast<float>(crocore::sgn(-pitch_yaw.x));
-                float sng_y = 1.f - 2.f * std::abs(pitch_yaw.z) * glm::one_over_pi<float>();
-                pitch_yaw.x += std::abs(pitch_yaw.z) * sng_x;
-                pitch_yaw.y = std::fmod(glm::two_pi<float>() + std::abs(pitch_yaw.z) + pitch_yaw.y * sng_y,
-                                        glm::two_pi<float>());
-
-                if(m_camera_control.current == m_camera_control.orbit)
-                {
-                    m_camera_control.orbit->spherical_coords = pitch_yaw;
-                }
-                else
-                {
-                    m_camera_control.fly->spherical_coords = pitch_yaw;
-                }
-
-                if(m_camera_control.current->transform_cb)
-                {
-                    m_camera_control.current->transform_cb(m_camera_control.current->transform());
-                }
+                apply(*m_camera_control.fly, m_camera_control.fly->mouse_sensitivity);
             }
         }
     };
