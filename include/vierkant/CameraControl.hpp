@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <crocore/define_class_ptr.hpp>
 #include <vierkant/Input.hpp>
 #include <vierkant/character.hpp>
@@ -42,6 +44,17 @@ public:
     [[nodiscard]] virtual vierkant::transform_t transform() const = 0;
 };
 
+//! eased transition between spherical coordinates (pitch, yaw)
+struct spherical_transition_t
+{
+    glm::vec2 start = {};
+
+    //! offset towards target, shortest way around in yaw
+    glm::vec2 diff = {};
+
+    double elapsed = 0.0;
+};
+
 DEFINE_CLASS_PTR(OrbitCamera)
 
 class OrbitCamera : public CameraControl
@@ -68,10 +81,14 @@ public:
 
     static OrbitCameraUPtr create() { return std::make_unique<OrbitCamera>(); }
 
+    //! orbit by 'diff' in degrees (yaw, pitch), ends a running transition
+    void orbit(const glm::vec2 &diff);
+
+    //! start a transition towards a view-direction, from pivot towards camera
+    void view_from(const glm::vec3 &direction);
+
 private:
     void pan(const glm::vec2 &diff);
-
-    void orbit(const glm::vec2 &diff);
 
     void mouse_press(const MouseEvent &e);
 
@@ -80,6 +97,8 @@ private:
     [[nodiscard]] inline glm::quat rotation() const { return {glm::vec3(spherical_coords, 0.f)}; }
 
     glm::ivec2 m_last_pos{};
+
+    std::optional<spherical_transition_t> m_transition;
 
     std::vector<Joystick> m_last_joystick_states;
 };
@@ -108,15 +127,21 @@ public:
 
     static FlyCameraUPtr create() { return std::make_unique<FlyCamera>(); }
 
-private:
+    //! rotate by 'diff' in degrees (yaw, pitch), ends a running transition
     void orbit(const glm::vec2 &diff);
 
+    //! start a transition towards looking along -direction, the position does not change
+    void view_from(const glm::vec3 &direction);
+
+private:
     [[nodiscard]] inline glm::quat rotation() const { return {glm::vec3(spherical_coords, 0.f)}; }
 
     std::unordered_map<int, bool> m_keys;
 
     std::vector<Joystick> m_last_joystick_states;
     glm::ivec2 m_last_cursor_pos{};
+
+    std::optional<spherical_transition_t> m_transition;
 };
 
 DEFINE_CLASS_PTR(PlayerControl)
