@@ -578,8 +578,8 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
             const auto &cam_cmp = m_render_camera->get_component<vierkant::camera_component_t>();
             bool is_ortho = cam_cmp.projection == vierkant::camera_component_t::ORTHO;
 
-            m_draw_context.draw_grid(m_renderer_overlay, glm::vec4(glm::vec3(0.8f), 1.f), 1.f, glm::vec2(0.05f),
-                                     is_ortho, true, view_transform, cam_projection);
+            m_draw_context.draw_grid(m_renderer_overlay, glm::vec4(glm::vec3(0.8f), 1.f), 1.f, 1.f, is_ortho, true,
+                                     view_transform, cam_projection);
         }
 
         if(m_selection_area)
