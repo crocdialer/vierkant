@@ -3,6 +3,7 @@
 //
 
 #include <deque>
+#include <limits>
 
 #include "vierkant/DrawContext.hpp"
 #include <glm/gtx/color_space.hpp>
@@ -107,7 +108,7 @@ DrawContext::DrawContext(vierkant::DevicePtr device) : m_device(std::move(device
     {
         m_drawable_grid = drawable_fullscreen;
         m_drawable_grid.pipeline_format.depth_test = true;
-        m_drawable_grid.pipeline_format.depth_write = true;
+        m_drawable_grid.pipeline_format.depth_write = false;
         m_drawable_grid.pipeline_format.shader_stages =
                 m_pipeline_cache->shader_stages(vierkant::ShaderType::FULLSCREEN_GRID);
 
@@ -490,6 +491,7 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
         glm::vec2 fade_center = {};
         float cell_size = 1.f;
         float level_fract = 0.f;
+        float depth_scale = 1.f;
         VkBool32 ortho = false;
         VkBool32 axis = false;
     };
@@ -507,21 +509,38 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
 
     // extent that determines the grid-level, in units of spacing
     float extent = 0.f;
+    glm::vec3 eye = grid_params.view_inverse[3], backward = grid_params.view_inverse[2];
 
     if(ortho)
     {
         // cells of the finest level fade out between 60 and 6 pixels
         extent = 600.f * 2.f / (std::abs(projection[0][0]) * renderer.viewport.width);
+
+        // linear depth, the bias only covers rounding
+        grid_params.depth_scale = 1.f + std::numeric_limits<float>::epsilon();
+
+        // axis-aligned view: use plane facing the viewer, behind all geometry
+        for(int32_t i = 0; i < 3; ++i)
+        {
+            if(std::abs(backward[i]) > 0.99999f)
+            {
+                grid_params.plane = {};
+                grid_params.plane[i] = 1.f;
+                grid_params.depth_scale = 0.f;
+                if(i == 0) { grid_params.color_x = color_green; }
+                if(i == 2) { grid_params.color_z = color_green; }
+            }
+        }
     }
     else
     {
         // height above the plane, up to twice as much for flat angles
-        glm::vec3 eye = grid_params.view_inverse[3], backward = grid_params.view_inverse[2];
         extent = std::abs(eye.y) * (2.f - std::abs(backward.y));
 
         // plane-coordinates mirror x, see utils::local_frame in shader
         glm::vec3 center = eye - extent * backward;
         grid_params.fade_center = {-center.x, center.z};
+        grid_params.depth_scale = 1.f + 1e-4f;
     }
 
     // three levels are drawn, the finest level is bounded to spacing / 1000
@@ -529,31 +548,6 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
     float level_extent = std::pow(10.f, std::floor(std::log10(extent)));
     grid_params.cell_size = 0.1f * level_extent * spacing;
     grid_params.level_fract = std::clamp((extent / level_extent - 1.f) / 9.f, 0.f, 1.f);
-
-    // adjust plane to cardinal axis, higher weight for y
-    if(ortho)
-    {
-        // 3rd row-vector (or z-axis of transposed)
-        glm::vec3 eye = {transform_mat[0][2], transform_mat[1][2], transform_mat[2][2]};
-        eye.y *= 1.75f;
-        float max_v = std::abs(eye[0]);
-        int32_t max_index = 0;
-        for(int32_t i = 1; i < 3; ++i)
-        {
-            if(std::abs(eye[i]) > max_v)
-            {
-                max_index = i;
-                max_v = std::abs(eye[i]);
-            }
-        }
-        for(int32_t i = 0; i < 3; ++i) { grid_params.plane[i] = i == max_index ? 1.f : 0.f; }
-        switch(max_index)
-        {
-            case 0: grid_params.color_x = color_green; break;
-            case 2: grid_params.color_z = color_green; break;
-            default: break;
-        }
-    }
     renderer.stage_drawable(std::move(drawable));
 }
 

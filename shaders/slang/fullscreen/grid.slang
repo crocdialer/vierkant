@@ -23,6 +23,9 @@ struct grid_params_t
 
     //! transition from the finest to the next level, in [0, 1]
     float level_fract;
+
+    //! applied to output-depth. slightly larger than one (reverse-z): bias towards the camera, zero: far-plane
+    float depth_scale;
     bool ortho;
     bool axis;
 };
@@ -86,7 +89,7 @@ bool intersect_plane(float2 frag_coord, out plane_hit_t hit)
     hit.ddx = scale * (p_ddx - direction * dot(p_ddx, n) / denom);
     hit.ddy = scale * (p_ddy - direction * dot(p_ddy, n) / denom);
     hit.ray_direction = normalize(direction);
-    return t >= 0.0;
+    return grid_params.ortho || t >= 0.0;
 }
 
 //! coverage of a line, dist and width in pixels
@@ -152,7 +155,12 @@ FragOutput fragment_main(float4 sv_position : SV_Position)
     color.a *= 1.0 - flatness * flatness * flatness;
     o.color = color;
 
+    // depth and its change towards neighbor-pixels, scene-depth is jittered by sub-pixel offsets
     float4 proj = mul(grid_params.projection_view, float4(hit.pos, 1.0));
-    o.depth = color.a > 0.0 ? proj.z / proj.w : 0.0;
+    float depth = proj.z / proj.w;
+    float4 proj_ddx = mul(grid_params.projection_view, float4(hit.ddx, 0.0));
+    float4 proj_ddy = mul(grid_params.projection_view, float4(hit.ddy, 0.0));
+    float slope = (abs(proj_ddx.z - depth * proj_ddx.w) + abs(proj_ddy.z - depth * proj_ddy.w)) / abs(proj.w);
+    o.depth = saturate((depth + slope) * grid_params.depth_scale);
     return o;
 }
