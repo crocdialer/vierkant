@@ -3,9 +3,11 @@
 //
 
 #include <deque>
+#include <limits>
 
 #include "vierkant/DrawContext.hpp"
 #include <glm/gtx/color_space.hpp>
+#include <vierkant/axis_colors.hpp>
 #include <vierkant/color_cast.hpp>
 
 namespace vierkant
@@ -107,7 +109,7 @@ DrawContext::DrawContext(vierkant::DevicePtr device) : m_device(std::move(device
     {
         m_drawable_grid = drawable_fullscreen;
         m_drawable_grid.pipeline_format.depth_test = true;
-        m_drawable_grid.pipeline_format.depth_write = true;
+        m_drawable_grid.pipeline_format.depth_write = false;
         m_drawable_grid.pipeline_format.shader_stages =
                 m_pipeline_cache->shader_stages(vierkant::ShaderType::FULLSCREEN_GRID);
 
@@ -465,17 +467,18 @@ void DrawContext::draw_image_fullscreen(Rasterizer &renderer, const ImagePtr &im
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &color, float spacing,
-                            const glm::vec2 &line_width, bool ortho, bool show_axis,
-                            const vierkant::transform_t &transform, const glm::mat4 &projection)
+void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &color, float spacing, float line_width,
+                            bool ortho, bool show_axis, const vierkant::transform_t &transform,
+                            const glm::mat4 &projection)
 {
     auto drawable = m_drawable_grid;
     drawable.pipeline_format.scissor.extent.width = static_cast<uint32_t>(renderer.viewport.width);
     drawable.pipeline_format.scissor.extent.height = static_cast<uint32_t>(renderer.viewport.height);
 
-    constexpr uint32_t color_red = vierkant::color_cast(glm::vec4(1.f, 0.f, 0.f, 1.f));
-    constexpr uint32_t color_green = vierkant::color_cast(glm::vec4(0.1f, .8f, 0.f, 1.f));
-    constexpr uint32_t color_blue = vierkant::color_cast(glm::vec4(.3f, .1f, 8.f, 1.f));
+    // slightly darker than other uses of the axis-colors
+    const uint32_t color_red = vierkant::color_cast(glm::vec4(0.85f * axis_colors[0], 1.f));
+    const uint32_t color_green = vierkant::color_cast(glm::vec4(0.85f * axis_colors[1], 1.f));
+    const uint32_t color_blue = vierkant::color_cast(glm::vec4(0.85f * axis_colors[2], 1.f));
 
     struct grid_params_t
     {
@@ -484,10 +487,13 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
         glm::mat4 view_inverse;
         glm::vec4 plane = glm::vec4(0, 1, 0, 0);
         uint32_t color = vierkant::color_cast(glm::vec4(1.f));
-        uint32_t color_x = color_red;
-        uint32_t color_z = color_blue;
-        float spacing = 1.f;
-        glm::vec2 line_width = glm::vec2(0.05f);
+        uint32_t color_x = 0;
+        uint32_t color_z = 0;
+        float line_width = 1.f;
+        glm::vec2 fade_center = {};
+        float cell_size = 1.f;
+        float level_fract = 0.f;
+        float depth_scale = 1.f;
         VkBool32 ortho = false;
         VkBool32 axis = false;
     };
@@ -499,35 +505,53 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
     grid_params.projection_inverse = glm::inverse(projection);
     grid_params.view_inverse = vierkant::mat4_cast(vierkant::inverse(transform));
     grid_params.color = vierkant::color_cast(color);
-    grid_params.spacing = spacing;
-    grid_params.line_width = glm::clamp(line_width, glm::vec2(0.f), glm::vec2(1.f));
+    grid_params.color_x = color_red;
+    grid_params.color_z = color_blue;
+    grid_params.line_width = line_width;
     grid_params.ortho = ortho;
     grid_params.axis = show_axis;
 
-    // adjust plane to cardinal axis, higher weight for y
+    // extent that determines the grid-level, in units of spacing
+    float extent = 0.f;
+    glm::vec3 eye = grid_params.view_inverse[3], backward = grid_params.view_inverse[2];
+
     if(ortho)
     {
-        // 3rd row-vector (or z-axis of transposed)
-        glm::vec3 eye = {transform_mat[0][2], transform_mat[1][2], transform_mat[2][2]};
-        eye.y *= 1.75f;
-        float max_v = std::abs(eye[0]);
-        int32_t max_index = 0;
-        for(int32_t i = 1; i < 3; ++i)
+        // cells of the finest level fade out between 60 and 6 pixels
+        extent = 600.f * 2.f / (std::abs(projection[0][0]) * renderer.viewport.width);
+
+        // linear depth, the bias only covers rounding
+        grid_params.depth_scale = 1.f + std::numeric_limits<float>::epsilon();
+
+        // axis-aligned view: use plane facing the viewer, behind all geometry
+        for(int32_t i = 0; i < 3; ++i)
         {
-            if(std::abs(eye[i]) > max_v)
+            if(std::abs(backward[i]) > 0.99999f)
             {
-                max_index = i;
-                max_v = std::abs(eye[i]);
+                grid_params.plane = {};
+                grid_params.plane[i] = 1.f;
+                grid_params.depth_scale = 0.f;
+                if(i == 0) { grid_params.color_x = color_green; }
+                if(i == 2) { grid_params.color_z = color_green; }
             }
         }
-        for(int32_t i = 0; i < 3; ++i) { grid_params.plane[i] = i == max_index ? 1.f : 0.f; }
-        switch(max_index)
-        {
-            case 0: grid_params.color_x = color_green; break;
-            case 2: grid_params.color_z = color_green; break;
-            default: break;
-        }
     }
+    else
+    {
+        // height above the plane, up to twice as much for flat angles
+        extent = std::abs(eye.y) * (2.f - std::abs(backward.y));
+
+        // plane-coordinates mirror x, see utils::local_frame in shader
+        glm::vec3 center = eye - extent * backward;
+        grid_params.fade_center = {-center.x, center.z};
+        grid_params.depth_scale = 1.f + 1e-4f;
+    }
+
+    // three levels are drawn, the finest level is bounded to spacing / 1000
+    extent = std::max(extent / spacing, 1e-2f);
+    float level_extent = std::pow(10.f, std::floor(std::log10(extent)));
+    grid_params.cell_size = 0.1f * level_extent * spacing;
+    grid_params.level_fract = std::clamp((extent / level_extent - 1.f) / 9.f, 0.f, 1.f);
     renderer.stage_drawable(std::move(drawable));
 }
 

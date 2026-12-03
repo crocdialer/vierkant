@@ -94,17 +94,20 @@ public:
 
     /**
      * @brief   Draws a grid of lines in the xz-plane.
+     *          Adapts to the view: the distance between lines is the provided spacing times a power of ten,
+     *          every tenth line is emphasized.
      *
      * @param   renderer    a provided vierkant::Renderer.
      * @param   color       the desired color.
-     * @param   spacing     distance between grid-lines
-     * @param   line_width  line-width in [0, 1]
+     * @param   spacing     base distance between grid-lines
+     * @param   line_width  line-width in pixels
      * @param   ortho       flag if the projection is orthographic
+     * @param   show_axis   use colors for center axis
      * @param   transform   a modelview transform
      * @param   projection  the projection matrix to use for drawing.
      */
-    void draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &color, float spacing, const glm::vec2 &line_width,
-                   bool ortho, bool show_axis, const vierkant::transform_t &transform, const glm::mat4 &projection);
+    void draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &color, float spacing, float line_width, bool ortho,
+                   bool show_axis, const vierkant::transform_t &transform, const glm::mat4 &projection);
 
     /**
      * @brief   Draws a mesh.
