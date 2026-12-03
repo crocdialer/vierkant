@@ -2,6 +2,7 @@
 #include <array>
 #include <cfloat>
 
+#include <vierkant/axis_colors.hpp>
 #include <vierkant/imgui/view_gizmo.h>
 
 #include "imgui.h"
@@ -22,7 +23,6 @@ constexpr float font_scale = 0.27f;
 // axes closer than this (squared) to the view-direction count as aligned
 constexpr float aligned_eps2 = 1.e-6f;
 
-constexpr glm::vec3 axis_colors[3] = {{.93f, .22f, .32f}, {.54f, .80f, .10f}, {.19f, .55f, .95f}};
 constexpr glm::vec3 fade_color = glm::vec3(.23f);
 constexpr ImU32 disc_color = IM_COL32(255, 255, 255, 50);
 

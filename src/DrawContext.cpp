@@ -7,6 +7,7 @@
 
 #include "vierkant/DrawContext.hpp"
 #include <glm/gtx/color_space.hpp>
+#include <vierkant/axis_colors.hpp>
 #include <vierkant/color_cast.hpp>
 
 namespace vierkant
@@ -474,9 +475,10 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
     drawable.pipeline_format.scissor.extent.width = static_cast<uint32_t>(renderer.viewport.width);
     drawable.pipeline_format.scissor.extent.height = static_cast<uint32_t>(renderer.viewport.height);
 
-    constexpr uint32_t color_red = vierkant::color_cast(glm::vec4(1.f, 0.f, 0.f, 1.f));
-    constexpr uint32_t color_green = vierkant::color_cast(glm::vec4(0.1f, .8f, 0.f, 1.f));
-    constexpr uint32_t color_blue = vierkant::color_cast(glm::vec4(.3f, .1f, 8.f, 1.f));
+    // slightly darker than other uses of the axis-colors
+    const uint32_t color_red = vierkant::color_cast(glm::vec4(0.85f * axis_colors[0], 1.f));
+    const uint32_t color_green = vierkant::color_cast(glm::vec4(0.85f * axis_colors[1], 1.f));
+    const uint32_t color_blue = vierkant::color_cast(glm::vec4(0.85f * axis_colors[2], 1.f));
 
     struct grid_params_t
     {
@@ -485,8 +487,8 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
         glm::mat4 view_inverse;
         glm::vec4 plane = glm::vec4(0, 1, 0, 0);
         uint32_t color = vierkant::color_cast(glm::vec4(1.f));
-        uint32_t color_x = color_red;
-        uint32_t color_z = color_blue;
+        uint32_t color_x = 0;
+        uint32_t color_z = 0;
         float line_width = 1.f;
         glm::vec2 fade_center = {};
         float cell_size = 1.f;
@@ -503,6 +505,8 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
     grid_params.projection_inverse = glm::inverse(projection);
     grid_params.view_inverse = vierkant::mat4_cast(vierkant::inverse(transform));
     grid_params.color = vierkant::color_cast(color);
+    grid_params.color_x = color_red;
+    grid_params.color_z = color_blue;
     grid_params.line_width = line_width;
     grid_params.ortho = ortho;
     grid_params.axis = show_axis;

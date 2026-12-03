@@ -45,7 +45,7 @@ static const float fade_cells = 75.0;
 static const float2 cell_fade_px = float2(2.0, 8.0);
 
 //! opacity of minor lines, relative to major lines
-static const float minor_alpha = 0.5;
+static const float minor_alpha = 0.35;
 
 //! width of axis-lines, relative to grid-lines
 static const float axis_width = 1.5;
@@ -130,6 +130,9 @@ FragOutput fragment_main(float4 sv_position : SV_Position)
     {
         float2 coverage = line_coverage(abs(frac(uv / cell + 0.5) - 0.5) * cell / px, grid_params.line_width);
         coverage *= smoothstep(cell_fade_px.x, cell_fade_px.y, cell / px);
+
+        // axis-lines replace the grid-lines below
+        if(grid_params.axis) { coverage *= step(0.5 * cell, abs(uv)); }
 
         level_fade = 1.0 - saturate(fade_dist / cell);
         float visibility = saturate(i + 1.0 - grid_params.level_fract);
