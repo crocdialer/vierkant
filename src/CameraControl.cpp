@@ -8,11 +8,49 @@
 namespace vierkant
 {
 
+namespace
+{
+
+//! duration of a spherical_transition_t in seconds
+constexpr double transition_duration = 0.2;
+
+float wrap_yaw(float yaw) { return std::fmod(yaw + glm::two_pi<float>(), glm::two_pi<float>()); }
+
+std::optional<spherical_transition_t> create_transition(const glm::vec2 &spherical_coords, const glm::vec3 &direction)
+{
+    const glm::vec3 d = glm::normalize(direction);
+    glm::vec2 target = {-std::asin(std::clamp(d.y, -1.f, 1.f)), 0.f};
+
+    // yaw is undefined at the poles, keep zero there
+    if(d.x * d.x + d.z * d.z > 1.e-6f) { target.y = std::atan2(d.x, d.z); }
+
+    glm::vec2 diff = target - spherical_coords;
+    diff.y = std::remainder(diff.y, glm::two_pi<float>());
+    if(glm::length2(diff) < 1.e-12f) { return {}; }
+    return spherical_transition_t{spherical_coords, diff};
+}
+
+//! advance a transition, return true if 'spherical_coords' changed
+bool update_transition(std::optional<spherical_transition_t> &transition, double time_delta,
+                       glm::vec2 &spherical_coords)
+{
+    if(!transition) { return false; }
+    transition->elapsed += time_delta;
+
+    const auto t = static_cast<float>(std::min(transition->elapsed / transition_duration, 1.0));
+    spherical_coords = transition->start + glm::smoothstep(0.f, 1.f, t) * transition->diff;
+    spherical_coords.y = wrap_yaw(spherical_coords.y);
+    if(t >= 1.f) { transition.reset(); }
+    return true;
+}
+
+}// namespace
+
 void OrbitCamera::update(double time_delta)
 {
     if(!enabled) { return; }
 
-    bool needs_update = false;
+    bool needs_update = update_transition(m_transition, time_delta, spherical_coords);
 
     // joystick-controls
     auto joystick_states = std::move(m_last_joystick_states);
@@ -58,8 +96,12 @@ void OrbitCamera::pan(const glm::vec2 &diff)
     look_at -= glm::normalize(rot * glm::vec3(1, 0, 0)) * diff.x + glm::normalize(rot * glm::vec3(0, 1, 0)) * diff.y;
 }
 
+void OrbitCamera::view_from(const glm::vec3 &direction)
+{ m_transition = create_transition(spherical_coords, direction); }
+
 void OrbitCamera::orbit(const glm::vec2 &diff)
 {
+    if(diff != glm::vec2(0.f)) { m_transition.reset(); }
     spherical_coords += glm::vec2(glm::radians(diff.y), glm::radians(diff.x));
     spherical_coords.x = std::clamp(spherical_coords.x, -glm::half_pi<float>(), glm::half_pi<float>());
     spherical_coords.y = std::fmod(spherical_coords.y + glm::two_pi<float>(), glm::two_pi<float>());
@@ -147,7 +189,7 @@ void FlyCamera::update(double time_delta)
     if(enabled)
     {
         glm::vec3 move_mask(0.f);
-        bool needs_update = false;
+        bool needs_update = update_transition(m_transition, time_delta, spherical_coords);
 
         for(const auto &[key, state]: m_keys)
         {
@@ -284,8 +326,11 @@ vierkant::joystick_delegate_t FlyCamera::joystick_delegate()
 
 vierkant::transform_t FlyCamera::transform() const { return {position, rotation()}; }
 
+void FlyCamera::view_from(const glm::vec3 &direction) { m_transition = create_transition(spherical_coords, direction); }
+
 void FlyCamera::orbit(const glm::vec2 &diff)
 {
+    if(diff != glm::vec2(0.f)) { m_transition.reset(); }
     spherical_coords += glm::vec2(glm::radians(diff.y), glm::radians(diff.x));
     spherical_coords.x = std::clamp(spherical_coords.x, -glm::half_pi<float>(), glm::half_pi<float>());
     spherical_coords.y = std::fmod(spherical_coords.y + glm::two_pi<float>(), glm::two_pi<float>());
