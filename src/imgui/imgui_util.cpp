@@ -215,8 +215,8 @@ bool draw_object_ref_combo(const vierkant::ScenePtr &scene, const char *label, v
     return changed;
 }
 
-void draw_object_ui(const vierkant::ScenePtr &scene, const vierkant::Object3DPtr &object,
-                    const vierkant::Object3DPtr &camera, std::optional<curve_selection_t> *curve_selection);
+void draw_object_ui(const vierkant::ScenePtr &scene, const vierkant::Object3DPtr &object, vierkant::Object3DPtr &camera,
+                    std::optional<curve_selection_t> *curve_selection);
 
 void draw_selection_ui(const vierkant::ScenePtr &scene, const std::set<vierkant::Object3DPtr> &selection);
 
@@ -1907,7 +1907,7 @@ static void draw_extra_component_ui(Object3D &object)
     }
 }
 
-void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, const vierkant::Object3DPtr &camera,
+void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, vierkant::Object3DPtr &camera,
                     std::optional<curve_selection_t> *curve_selection)
 {
     constexpr char window_name[] = "object";
@@ -2177,6 +2177,34 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
             ImGui::Checkbox("loop", &follow_cmp->loop);
             ImGui::SameLine();
             ImGui::Checkbox("orient", &follow_cmp->orient);
+
+            // playback. at the end of a path without loop, play starts again
+            if(ImGui::Button(follow_cmp->playing ? "pause" : "play"))
+            {
+                follow_cmp->playing = !follow_cmp->playing;
+                auto &t = follow_cmp->current_time;
+                const bool backwards = scene->animation_speed < 0.0;
+                if(follow_cmp->playing && !follow_cmp->loop)
+                {
+                    if(!backwards && t >= follow_cmp->duration) { t = 0.f; }
+                    if(backwards && t <= 0.f) { t = follow_cmp->duration; }
+                }
+            }
+            if(scene->animation_speed == 0.0)
+            {
+                ImGui::SameLine();
+                ImGui::TextColored(gray, "scene paused");
+            }
+
+            // scrub: the follower moves also while not playing
+            ImGui::SliderFloat("time (s)", &follow_cmp->current_time, 0.f, follow_cmp->duration, "%.2f");
+
+            if(object->has_component<vierkant::camera_component_t>())
+            {
+                ImGui::BeginDisabled(object == camera);
+                if(ImGui::Button("view through")) { camera = object; }
+                ImGui::EndDisabled();
+            }
             ImGui::PopID();
         }
     }
