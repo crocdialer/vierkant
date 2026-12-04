@@ -60,6 +60,10 @@ void draw_scene_renderer_statistics_ui(const vierkant::SceneRendererPtr &scene_r
 
 void draw_camera_param_ui(vierkant::camera_component_t &camera_params);
 
+//! screen-position of a world-space point, as the transform-gizmo projects it. none behind the camera
+std::optional<glm::vec2> project_to_screen(const glm::vec3 &position, const vierkant::Object3D &camera,
+                                           const glm::vec2 &screen_size);
+
 bool draw_transform_guizmo(vierkant::transform_t &transform, const vierkant::Object3DConstPtr &camera, GuizmoType type,
                            GuizmoSpace space = GuizmoSpace::WORLD);
 

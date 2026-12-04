@@ -731,6 +731,48 @@ void VierkantEd::create_ui()
         }
     };
 
+    // points and handles of the selected paths
+    m_gui_context.delegates["paths"].fn = [this] {
+        const glm::vec2 screen = {ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y};
+        auto *draw_list = ImGui::GetBackgroundDrawList();
+        constexpr ImU32 point_color = IM_COL32(255, 204, 51, 255);
+        constexpr ImU32 free_handle_color = IM_COL32(255, 255, 255, 220);
+        constexpr ImU32 auto_handle_color = IM_COL32(255, 255, 255, 90);
+
+        for(const auto &obj: m_selected_objects)
+        {
+            const auto *path_cmp = obj->get_component_ptr<vierkant::path_component_t>();
+            if(!path_cmp) { continue; }
+
+            const auto &curve = path_cmp->curve;
+            const auto handles = vierkant::curve_handles(curve);
+            const auto transform = obj->global_transform();
+            auto project = [&](const glm::vec3 &p) {
+                return vierkant::gui::project_to_screen(transform * p, *m_render_camera, screen);
+            };
+
+            for(size_t i = 0; i < curve.points.size(); ++i)
+            {
+                const auto &point = curve.points[i];
+                const auto pos = project(point.position);
+                if(!pos) { continue; }
+
+                // an open curve does not use the in-handle of its first and the out-handle of its last point
+                const bool has_in = curve.closed || i > 0, has_out = curve.closed || i + 1 < curve.points.size();
+                const ImU32 handle_color = point.auto_handles ? auto_handle_color : free_handle_color;
+
+                for(const auto &[handle, used]: {std::pair(handles[i].first, has_in), {handles[i].second, has_out}})
+                {
+                    const auto handle_pos = used ? project(point.position + handle) : std::nullopt;
+                    if(!handle_pos) { continue; }
+                    draw_list->AddLine({pos->x, pos->y}, {handle_pos->x, handle_pos->y}, handle_color);
+                    draw_list->AddCircle({handle_pos->x, handle_pos->y}, 4.f, handle_color);
+                }
+                draw_list->AddCircleFilled({pos->x, pos->y}, 5.f, point_color);
+            }
+        }
+    };
+
     // imgui demo window
     m_gui_context.delegates["demo"].fn = [] {
         if(DEMO_GUI) { ImGui::ShowDemoWindow(&DEMO_GUI); }

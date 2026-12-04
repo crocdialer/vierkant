@@ -4,6 +4,7 @@
 #include <vierkant/PBRDeferred.hpp>
 #include <vierkant/Visitor.hpp>
 #include <vierkant/cubemap_utils.hpp>
+#include <vierkant/follow_path.hpp>
 
 #include "spdlog/sinks/base_sink.h"
 #include "spdlog/sinks/basic_file_sink.h"
@@ -411,6 +412,28 @@ void VierkantEd::create_texture_image()
     m_scene->asset_provider()->add_texture({m_noise_texture_id, vierkant::SamplerId::nil()}, m_noise_texture);
 }
 
+//! a baked curve as a line-list, in the curve's space
+static std::vector<glm::vec3> path_line_list(const vierkant::baked_curve_t &baked)
+{
+    constexpr uint32_t steps_per_segment = 16;
+    const float length = vierkant::curve_length(baked);
+    if(length <= 0.f) { return {}; }
+
+    const auto num_steps = static_cast<uint32_t>(baked.segments.size()) * steps_per_segment;
+    std::vector<glm::vec3> ret;
+    ret.reserve(2 * num_steps);
+    glm::vec3 last = vierkant::sample_curve(baked, 0.f).position;
+
+    for(uint32_t i = 1; i <= num_steps; ++i)
+    {
+        const glm::vec3 p = vierkant::sample_curve(baked, length * static_cast<float>(i) / num_steps).position;
+        ret.push_back(last);
+        ret.push_back(p);
+        last = p;
+    }
+    return ret;
+}
+
 //! first object carrying a camera-component below 'root', excluding 'root' itself
 static vierkant::Object3D *find_eye(vierkant::Object3D *root)
 {
@@ -572,6 +595,22 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
                 }
             }
         }
+
+        // paths: all of them, the selected ones brighter
+        vierkant::LambdaVisitor path_visitor;
+        path_visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
+            if(!obj.enabled || (obj.layers & vierkant::LAYER_EDITOR)) { return false; }
+
+            if(const auto *path_cmp = obj.get_component_ptr<vierkant::path_component_t>())
+            {
+                constexpr glm::vec4 path_color = {1.f, .8f, .2f, 1.f};
+                const bool selected = selected_objects.contains(obj.shared_from_this());
+                m_draw_context.draw_lines(m_renderer_overlay, path_line_list(vierkant::baked_path(*path_cmp)),
+                                          selected ? path_color : path_color * glm::vec4(1.f, 1.f, 1.f, .4f),
+                                          view_transform * obj.global_transform(), cam_projection);
+            }
+            return true;
+        });
 
         if(m_settings.draw_grid)
         {

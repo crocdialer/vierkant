@@ -928,3 +928,49 @@ TEST(Scene, object_ref_candidates)
             gui::object_ref_candidates(*scene->root(), [&](const Object3D &obj) { return &obj != plain.get(); });
     EXPECT_EQ(filtered, std::vector<Object3D *>({inner_with_id.get(), below_bone.get()}));
 }
+
+TEST(EditorUI, project_to_screen)
+{
+    constexpr glm::vec2 screen = {800.f, 600.f};
+    auto scene = vierkant::Scene::create();
+    auto camera = scene->create_object();
+    camera->set_transform({});
+    auto &cam_cmp = camera->add_component<camera_component_t>();
+
+    // straight ahead: the center
+    auto center = gui::project_to_screen({0.f, 0.f, -5.f}, *camera, screen);
+    ASSERT_TRUE(center);
+    EXPECT_NEAR(center->x, 400.f, 1.e-3f);
+    EXPECT_NEAR(center->y, 300.f, 1.e-3f);
+
+    // on the upper edge of the view, screen-y points down
+    const float top = 5.f * std::tan(.5f * cam_cmp.physical.fovy());
+    auto upper_edge = gui::project_to_screen({0.f, top, -5.f}, *camera, screen);
+    ASSERT_TRUE(upper_edge);
+    EXPECT_NEAR(upper_edge->x, 400.f, 1.e-3f);
+    EXPECT_NEAR(upper_edge->y, 0.f, 1.e-2f);
+
+    // on the right edge, with the aspect of the screen
+    auto right_edge = gui::project_to_screen({top * screen.x / screen.y, 0.f, -5.f}, *camera, screen);
+    ASSERT_TRUE(right_edge);
+    EXPECT_NEAR(right_edge->x, 800.f, 1.e-2f);
+
+    // the camera moves and turns: a point straight ahead stays in the center
+    camera->set_transform({.translation = {1.f, 2.f, 3.f}, .rotation = glm::quat(glm::vec3(0.f, 1.f, 0.f))});
+    const glm::vec3 ahead = camera->global_transform() * glm::vec3(0.f, 0.f, -5.f);
+    center = gui::project_to_screen(ahead, *camera, screen);
+    ASSERT_TRUE(center);
+    EXPECT_NEAR(center->x, 400.f, 1.e-2f);
+    EXPECT_NEAR(center->y, 300.f, 1.e-2f);
+
+    // behind the camera
+    EXPECT_FALSE(gui::project_to_screen(camera->global_transform() * glm::vec3(0.f, 0.f, 5.f), *camera, screen));
+
+    // ortho: the edges of the box
+    cam_cmp.projection = camera_component_t::ORTHO;
+    cam_cmp.ortho = {.left = -4.f, .right = 4.f, .bottom = -3.f, .top = 3.f, .near_ = 0.f, .far_ = 100.f};
+    auto corner = gui::project_to_screen(camera->global_transform() * glm::vec3(4.f, 3.f, -5.f), *camera, screen);
+    ASSERT_TRUE(corner);
+    EXPECT_NEAR(corner->x, 800.f, 1.e-2f);
+    EXPECT_NEAR(corner->y, 0.f, 1.e-2f);
+}

@@ -2608,6 +2608,35 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
     }
 }
 
+//! the projection of the transform-gizmo: y up, as ImGuizmo expects
+static glm::mat4 guizmo_projection(const vierkant::camera_component_t &cam_cmp, float aspect)
+{
+    if(cam_cmp.projection == vierkant::camera_component_t::ORTHO)
+    {
+        const auto &ortho_params = cam_cmp.ortho;
+        return glm::orthoRH(ortho_params.left, ortho_params.right, ortho_params.bottom, ortho_params.top,
+                            ortho_params.near_, ortho_params.far_);
+    }
+    const auto &perspective_params = cam_cmp.physical;
+    return glm::perspectiveRH(perspective_params.fovy(), aspect, perspective_params.clipping_distances.x,
+                              perspective_params.clipping_distances.y);
+}
+
+std::optional<glm::vec2> project_to_screen(const glm::vec3 &position, const vierkant::Object3D &camera,
+                                           const glm::vec2 &screen_size)
+{
+    const auto *cam_cmp = camera.get_component_ptr<vierkant::camera_component_t>();
+    if(!cam_cmp || screen_size.x <= 0.f || screen_size.y <= 0.f) { return {}; }
+
+    // only points in front of the camera
+    const glm::vec3 view_pos = camera::view_transform(&camera) * position;
+    if(view_pos.z >= 0.f) { return {}; }
+
+    const glm::vec4 clip = guizmo_projection(*cam_cmp, screen_size.x / screen_size.y) * glm::vec4(view_pos, 1.f);
+    const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+    return glm::vec2(.5f * (ndc.x + 1.f), .5f * (1.f - ndc.y)) * screen_size;
+}
+
 bool draw_transform_guizmo(vierkant::transform_t &transform, const vierkant::Object3DConstPtr &camera, GuizmoType type,
                            GuizmoSpace space)
 {
@@ -2635,24 +2664,9 @@ bool draw_transform_guizmo(vierkant::transform_t &transform, const vierkant::Obj
         const ImGuizmo::MODE mode = space == GuizmoSpace::WORLD ? ImGuizmo::WORLD : ImGuizmo::LOCAL;
         auto sz = ImGui::GetIO().DisplaySize;
         auto view = vierkant::mat4_cast(camera::view_transform(camera.get()));
-
-        if(is_ortho)
-        {
-            const auto &ortho_params = cam_cmp->ortho;
-            auto proj = glm::orthoRH(ortho_params.left, ortho_params.right, ortho_params.bottom, ortho_params.top,
-                                     ortho_params.near_, ortho_params.far_);
-            changed = ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj),
-                                           ImGuizmo::OPERATION(current_gizmo), mode, glm::value_ptr(m));
-        }
-        else
-        {
-            const auto &perspective_params = cam_cmp->physical;
-            auto proj =
-                    glm::perspectiveRH(perspective_params.fovy(), sz.x / sz.y, perspective_params.clipping_distances.x,
-                                       perspective_params.clipping_distances.y);
-            changed = ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj),
-                                           ImGuizmo::OPERATION(current_gizmo), mode, glm::value_ptr(m));
-        }
+        auto proj = guizmo_projection(*cam_cmp, sz.x / sz.y);
+        changed = ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), ImGuizmo::OPERATION(current_gizmo),
+                                       mode, glm::value_ptr(m));
         if(changed) { transform = vierkant::transform_cast(m); }
     }
     return changed;
