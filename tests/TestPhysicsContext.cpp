@@ -713,6 +713,16 @@ TEST(PhysicsContext, clone_objects)
     EXPECT_EQ(a->get_component<vierkant::physics_component_t>().body_id, id_a);
     EXPECT_EQ(a->get_component<vierkant::constraint_component_t>().body_constraints[0].body_id2, id_b);
 
+    // a look-at target inside the cloned set follows the clone, one outside is kept
+    b->add_component<vierkant::look_at_component_t>({.target = object_id_a});
+    auto clones_ab = vierkant::clone_objects(*object_store, objects);
+    auto *clone_a2 = (*objects.begin() == a ? clones_ab[0] : clones_ab[1]).get();
+    auto *clone_b2 = (*objects.begin() == a ? clones_ab[1] : clones_ab[0]).get();
+    EXPECT_EQ(clone_b2->get_component<vierkant::look_at_component_t>().target,
+              clone_a2->get_component<vierkant::id_component_t>().id);
+    auto clones_b = vierkant::clone_objects(*object_store, {b});
+    EXPECT_EQ(clones_b[0]->get_component<vierkant::look_at_component_t>().target, object_id_a);
+
     // a seed derives the same ids on every call
     auto seeded_1 = vierkant::clone_objects(*object_store, {a}, "seed");
     auto seeded_2 = vierkant::clone_objects(*object_store, {a}, "seed");

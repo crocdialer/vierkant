@@ -196,6 +196,9 @@ private:
     //! spawn clones for an emitter-object, see emitter_component_t
     void spawn(vierkant::Object3D &emitter, double animation_delta);
 
+    //! turn an object towards its target, see look_at_component_t
+    void look_at(vierkant::Object3D &obj) const;
+
     static constexpr char s_scene_root_name[] = "scene root";
 
     std::shared_ptr<vierkant::ObjectStore> m_object_store;

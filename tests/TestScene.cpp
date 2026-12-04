@@ -387,7 +387,8 @@ TEST(Scene, component_list_serialization)
                     lightsource_component_t{.light_id = light_id},
                     emitter_component_t{.rate = 4.0},
                     lifetime_component_t{.remaining = 2.5},
-                    id_component_t{.id = object_id}};
+                    id_component_t{.id = object_id},
+                    look_at_component_t{.target = object_id, .point = {1.f, 2.f, 3.f}, .auto_focus = true}};
 
     // one object, keyed by component-id
     const std::string json = write(list);
@@ -397,7 +398,7 @@ TEST(Scene, component_list_serialization)
     std::vector<std::string> keys;
     for(const auto &m: doc["cmp"].GetObject()) { keys.emplace_back(m.name.GetString()); }
     EXPECT_EQ(keys, (std::vector<std::string>{"animation", "physics", "constraint", "camera", "lightsource", "emitter",
-                                              "lifetime", "id"}));
+                                              "lifetime", "id", "look_at"}));
 
     // the id is written as a plain string
     ASSERT_TRUE(doc["cmp"]["id"].IsString());
@@ -417,6 +418,11 @@ TEST(Scene, component_list_serialization)
         EXPECT_EQ(std::get<emitter_component_t>(loaded.entries[5]).rate, 4.0);
         EXPECT_EQ(std::get<lifetime_component_t>(loaded.entries[6]).remaining, 2.5);
         EXPECT_EQ(std::get<id_component_t>(loaded.entries[7]).id, object_id);
+        const auto &look_at_cmp = std::get<look_at_component_t>(loaded.entries[8]);
+        EXPECT_EQ(look_at_cmp.target, object_id);
+        EXPECT_EQ(look_at_cmp.point, glm::vec3(1.f, 2.f, 3.f));
+        EXPECT_EQ(look_at_cmp.up, glm::vec3(0.f, 1.f, 0.f));
+        EXPECT_TRUE(look_at_cmp.auto_focus);
         EXPECT_EQ(write(loaded), json);
     };
     expect_loaded(read(json));
@@ -465,6 +471,112 @@ TEST(Scene, object_by_persistent_id)
     // gone with its object
     b->remove_component<id_component_t>();
     EXPECT_EQ(scene->object_by_id(id_b), nullptr);
+}
+
+namespace
+{
+//! world-space direction of -z
+glm::vec3 forward(const Object3D &obj) { return obj.global_transform().rotation * glm::vec3(0.f, 0.f, -1.f); }
+
+void expect_near(const glm::vec3 &lhs, const glm::vec3 &rhs) { EXPECT_LT(glm::length(lhs - rhs), 1.e-5f); }
+}// namespace
+
+TEST(Scene, look_at_target)
+{
+    auto scene = vierkant::Scene::create();
+    auto target = scene->create_object();
+    target->set_transform({.translation = {0.f, 0.f, -5.f}});
+    const auto target_id = target->add_component<id_component_t>().id;
+
+    auto camera = scene->create_camera();
+    camera->set_transform({.translation = {0.f, 0.f, 0.f}});
+    camera->add_component<look_at_component_t>({.target = target_id, .auto_focus = true});
+    scene->add_object(target);
+    scene->add_object(camera);
+
+    // the target moves, the camera follows in the same update
+    target->set_transform({.translation = {3.f, 0.f, 4.f}});
+    scene->update(0.0);
+    expect_near(forward(*camera), glm::vec3(.6f, 0.f, .8f));
+    EXPECT_NEAR(camera->get_component<camera_component_t>().physical.focal_distance, 5.f, 1.e-5f);
+
+    // 'point' is in the target's space
+    target->set_transform({.translation = {0.f, 0.f, -2.f},
+                           .rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.f, 1.f, 0.f)),
+                           .scale = glm::vec3(2.f)});
+    camera->get_component<look_at_component_t>().point = {0.f, 0.f, -1.f};
+    scene->update(0.0);
+    expect_near(forward(*camera), glm::normalize(glm::vec3(-2.f, 0.f, -2.f)));
+    EXPECT_NEAR(camera->get_component<camera_component_t>().physical.focal_distance, std::sqrt(8.f), 1.e-5f);
+
+    // auto-focus off: the focal distance stays
+    camera->get_component<look_at_component_t>().auto_focus = false;
+    target->set_transform({.translation = {0.f, 0.f, -10.f}});
+    camera->get_component<look_at_component_t>().point = {};
+    scene->update(0.0);
+    expect_near(forward(*camera), glm::vec3(0.f, 0.f, -1.f));
+    EXPECT_NEAR(camera->get_component<camera_component_t>().physical.focal_distance, std::sqrt(8.f), 1.e-5f);
+}
+
+TEST(Scene, look_at_parent_space)
+{
+    auto scene = vierkant::Scene::create();
+    auto parent = scene->create_object();
+    parent->set_transform({.translation = {1.f, 0.f, 0.f},
+                           .rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.f, 1.f, 0.f)),
+                           .scale = glm::vec3(2.f)});
+    auto obj = scene->create_object();
+    obj->set_transform({.translation = {0.f, 1.f, 0.f}});
+    obj->add_component<look_at_component_t>({.point = {5.f, 2.f, 0.f}});
+    parent->add_child(obj);
+    scene->add_object(parent);
+
+    // relative rotation, the parent's is compensated. translation is untouched
+    scene->update(0.0);
+    expect_near(forward(*obj), glm::vec3(1.f, 0.f, 0.f));
+    expect_near(obj->transform()->translation, glm::vec3(0.f, 1.f, 0.f));
+
+    // world-space rotation
+    obj->set_transform_space(transform_component_t::ABSOLUTE_ROTATION);
+    obj->get_component<look_at_component_t>().point = {1.f, 2.f, -4.f};
+    scene->update(0.0);
+    expect_near(forward(*obj), glm::vec3(0.f, 0.f, -1.f));
+}
+
+TEST(Scene, look_at_keeps_rotation)
+{
+    auto scene = vierkant::Scene::create();
+    auto target = scene->create_object();
+    const auto target_id = target->add_component<id_component_t>().id;
+    auto obj = scene->create_object();
+    const auto rotation = glm::angleAxis(1.f, glm::vec3(0.f, 1.f, 0.f));
+    obj->set_transform({.rotation = rotation});
+    obj->add_component<look_at_component_t>({.target = target_id});
+    scene->add_object(obj);
+    scene->add_object(target);
+
+    auto expect_kept = [&] {
+        scene->update(0.0);
+        EXPECT_EQ(obj->transform()->rotation, rotation);
+    };
+
+    // straight above, parallel to 'up'
+    target->set_transform({.translation = {0.f, 3.f, 0.f}});
+    expect_kept();
+
+    // same position
+    target->set_transform({});
+    expect_kept();
+
+    // the target is gone, from a spot that would turn the object
+    target->set_transform({.translation = {2.f, 0.f, 0.f}});
+    scene->remove_object(target);
+    target.reset();
+    expect_kept();
+
+    // an id that was never assigned
+    obj->get_component<look_at_component_t>().target = ObjectId::random();
+    expect_kept();
 }
 
 TEST(Scene, component_hooks)

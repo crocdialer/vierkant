@@ -95,6 +95,24 @@ struct id_component_t
     vierkant::ObjectId id;
 };
 
+//! turns its object, so that -z points at a target. runs at the end of Scene::update
+struct look_at_component_t
+{
+    VIERKANT_ENABLE_AS_COMPONENT();
+
+    //! object to look at, see id_component_t. nil: look at 'point'
+    vierkant::ObjectId target = vierkant::ObjectId::nil();
+
+    //! point in the target's space, or in world-space without a target
+    glm::vec3 point = {};
+
+    //! world-space up-direction
+    glm::vec3 up = {0.f, 1.f, 0.f};
+
+    //! cameras only: set the focal distance to the distance of the point
+    bool auto_focus = false;
+};
+
 //! removes its object from the scene, once 'remaining' reaches zero. only counts down while enabled.
 struct lifetime_component_t
 {

@@ -251,16 +251,51 @@ void Scene::prune_assets(const std::unordered_set<vierkant::MaterialId> &extra_l
     m_asset_provider->prune(live);
 }
 
+void Scene::look_at(Object3D &obj) const
+{
+    const auto &cmp = obj.get_component<look_at_component_t>();
+    glm::vec3 point = cmp.point;
+    if(cmp.target)
+    {
+        const auto *target = object_by_id(cmp.target);
+        if(!target) { return; }
+        point = target->global_transform() * cmp.point;
+    }
+
+    // keep the last rotation, if there is no direction or it is parallel to 'up'
+    const glm::vec3 dir = point - obj.global_transform().translation;
+    const float distance = glm::length(dir);
+    constexpr float eps = 1.e-6f;
+    if(distance < eps || glm::length(glm::cross(dir / distance, cmp.up)) < eps) { return; }
+
+    // -z points at the target
+    const glm::quat rotation = glm::quatLookAt(dir / distance, cmp.up);
+
+    auto t = obj.transform() ? *obj.transform() : vierkant::transform_t{};
+    const bool absolute = obj.transform_space() & transform_component_t::ABSOLUTE_ROTATION;
+    t.rotation =
+            absolute || !obj.parent() ? rotation : glm::inverse(obj.parent()->global_transform().rotation) * rotation;
+    obj.set_transform(t);
+
+    if(auto *cam_cmp = obj.get_component_ptr<camera_component_t>(); cam_cmp && cmp.auto_focus)
+    {
+        cam_cmp->physical.focal_distance = distance;
+    }
+}
+
 void Scene::update(double time_delta)
 {
     // removal and spawning change the graph, so both happen after the traversal
     std::vector<Object3DPtr> expired;
     std::vector<Object3D *> emitters;
 
+    // look-at runs last, once the other objects have moved
+    std::vector<Object3D *> look_ats;
+
     LambdaVisitor visitor;
     visitor.traverse(*m_root,
                      [time_delta, animation_delta = time_delta * animation_speed, frame = m_current_frame, &expired,
-                      &emitters](Object3D &obj) -> bool {
+                      &emitters, &look_ats](Object3D &obj) -> bool {
                          if(obj.enabled)
                          {
                              if(auto *lifetime_cmp = obj.get_component_ptr<lifetime_component_t>())
@@ -273,6 +308,7 @@ void Scene::update(double time_delta)
                                  }
                              }
                              if(obj.has_component<emitter_component_t>()) { emitters.push_back(&obj); }
+                             if(obj.has_component<look_at_component_t>()) { look_ats.push_back(&obj); }
 
                              auto animation_cmp = obj.get_component_ptr<animation_component_t>();
                              auto mesh_cmp = obj.get_component_ptr<mesh_component_t>();
@@ -322,6 +358,7 @@ void Scene::update(double time_delta)
 
     for(const auto &obj: expired) { remove_object(obj); }
     for(auto *emitter: emitters) { spawn(*emitter, time_delta * animation_speed); }
+    for(auto *obj: look_ats) { look_at(*obj); }
 
     // increase framenumbrs after update
     m_current_frame++;

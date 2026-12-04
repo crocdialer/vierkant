@@ -1586,10 +1586,13 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         return instance_seed ? vierkant::BodyId::from_name(*instance_seed + orig.str()) : vierkant::BodyId::random();
     };
 
-    // same rule for persistent object-ids
-    auto make_object_id = [&instance_seed](const vierkant::ObjectId &orig) {
-        return instance_seed ? vierkant::ObjectId::from_name(*instance_seed + orig.str())
-                             : vierkant::ObjectId::random();
+    // same rule for persistent object-ids. the mapping is kept, to remap references in the 2nd pass
+    std::unordered_map<vierkant::ObjectId, vierkant::ObjectId> object_id_map;
+    auto make_object_id = [&instance_seed, &object_id_map](const vierkant::ObjectId &orig) {
+        auto ret = instance_seed ? vierkant::ObjectId::from_name(*instance_seed + orig.str())
+                                 : vierkant::ObjectId::random();
+        object_id_map[orig] = ret;
+        return ret;
     };
 
     auto remap_id = [&body_id_map](vierkant::BodyId &body_id) {
@@ -1624,11 +1627,11 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         });
     }
 
-    // 2nd pass: adjust body-ids in constraints
+    // 2nd pass: adjust body-ids in constraints, and object-ids in references
     for(const auto &cloned_obj: clones)
     {
         vierkant::LambdaVisitor visitor;
-        visitor.traverse(*cloned_obj, [&remap_id](auto &obj) -> bool {
+        visitor.traverse(*cloned_obj, [&remap_id, &object_id_map](auto &obj) -> bool {
             // remap body-ids for constraints
             if(auto *constraint_cmp = obj.template get_component_ptr<vierkant::constraint_component_t>())
             {
@@ -1636,6 +1639,15 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
                 {
                     remap_id(body_constraint.body_id1);
                     remap_id(body_constraint.body_id2);
+                }
+            }
+
+            // a target inside the cloned set follows the clone
+            if(auto *look_at_cmp = obj.template get_component_ptr<vierkant::look_at_component_t>())
+            {
+                if(auto it = object_id_map.find(look_at_cmp->target); it != object_id_map.end())
+                {
+                    look_at_cmp->target = it->second;
                 }
             }
             return true;

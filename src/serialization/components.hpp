@@ -285,6 +285,15 @@ void load_minimal(Archive const &, vierkant::id_component_t &id_cmp, const std::
 { id_cmp.id = vierkant::ObjectId::from_string(uuid_str); }
 
 template<class Archive>
+void serialize(Archive &archive, vierkant::look_at_component_t &look_at_cmp)
+{
+    archive(cereal::make_optional_nvp("target", look_at_cmp.target, vierkant::ObjectId::nil()),
+            cereal::make_optional_nvp("point", look_at_cmp.point),
+            cereal::make_optional_nvp("up", look_at_cmp.up, glm::vec3(0.f, 1.f, 0.f)),
+            cereal::make_optional_nvp("auto_focus", look_at_cmp.auto_focus));
+}
+
+template<class Archive>
 void serialize(Archive &archive, vierkant::emitter_component_t &emitter_cmp)
 {
     archive(cereal::make_nvp("rate", emitter_cmp.rate), cereal::make_nvp("burst", emitter_cmp.burst),
