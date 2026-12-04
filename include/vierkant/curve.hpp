@@ -1,0 +1,69 @@
+#pragma once
+
+#include <array>
+#include <vector>
+#include <vierkant/math.hpp>
+
+namespace vierkant
+{
+
+//! one point of a cubic Bézier spline
+struct curve_point_t
+{
+    glm::vec3 position = {};
+
+    //! handles, relative to 'position'. ignored with 'auto_handles'
+    glm::vec3 in_handle = {};
+    glm::vec3 out_handle = {};
+
+    //! compute both handles from the neighbouring points (centripetal Catmull-Rom)
+    bool auto_handles = true;
+};
+
+//! a cubic Bézier spline through its points
+struct curve_t
+{
+    std::vector<curve_point_t> points;
+
+    //! the last point connects back to the first
+    bool closed = false;
+};
+
+//! a curve, prepared for sampling by distance
+struct baked_curve_t
+{
+    //! number of length-samples per segment
+    static constexpr uint32_t samples_per_segment = 64;
+
+    //! Bézier control-points, 4 per segment
+    std::vector<std::array<glm::vec3, 4>> segments;
+
+    //! cumulative length at each sample, samples_per_segment per segment, plus one
+    std::vector<float> lengths;
+};
+
+//! position and direction on a curve
+struct curve_sample_t
+{
+    glm::vec3 position = {};
+
+    //! normalized, zero if undefined
+    glm::vec3 tangent = {};
+};
+
+/**
+ * @brief   bake_curve resolves auto-handles, builds the Bézier segments and a table of arc-lengths.
+ *          a curve with less than 2 points becomes one segment of length 0, at its point or the origin.
+ *
+ * @param   curve   a provided curve
+ * @return  the baked curve
+ */
+baked_curve_t bake_curve(const curve_t &curve);
+
+//! total length of a baked curve
+float curve_length(const baked_curve_t &baked);
+
+//! position and direction at 'distance' along the curve, clamped to [0, length]
+curve_sample_t sample_curve(const baked_curve_t &baked, float distance);
+
+}// namespace vierkant
