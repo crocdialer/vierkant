@@ -18,6 +18,8 @@ struct curve_point_t
 
     //! compute both handles from the neighbouring points (centripetal Catmull-Rom)
     bool auto_handles = true;
+
+    bool operator==(const curve_point_t &other) const = default;
 };
 
 //! a cubic Bézier spline through its points
@@ -27,6 +29,8 @@ struct curve_t
 
     //! the last point connects back to the first
     bool closed = false;
+
+    bool operator==(const curve_t &other) const = default;
 };
 
 //! a curve, prepared for sampling by distance

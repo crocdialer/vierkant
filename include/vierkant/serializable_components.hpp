@@ -122,10 +122,29 @@ struct component_traits<look_at_component_t>
     static constexpr bool addable = false;
 };
 
+template<>
+struct component_traits<path_component_t>
+{
+    static constexpr char id[] = "path";
+
+    //! points are edited in the editor (not there yet)
+    static constexpr bool addable = false;
+};
+
+template<>
+struct component_traits<follow_path_component_t>
+{
+    static constexpr char id[] = "follow_path";
+
+    //! needs a path, picked in the editor (not there yet)
+    static constexpr bool addable = false;
+};
+
 //! the vierkant components that are saved with a scene-node
-using builtin_components_t = type_list<animation_component_t, physics_component_t, constraint_component_t,
-                                       camera_component_t, lightsource_component_t, emitter_component_t,
-                                       lifetime_component_t, id_component_t, look_at_component_t>;
+using builtin_components_t =
+        type_list<animation_component_t, physics_component_t, constraint_component_t, camera_component_t,
+                  lightsource_component_t, emitter_component_t, lifetime_component_t, id_component_t,
+                  look_at_component_t, path_component_t, follow_path_component_t>;
 
 }// namespace vierkant
 

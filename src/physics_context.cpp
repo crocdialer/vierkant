@@ -1605,7 +1605,7 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         });
     }
 
-    // 2nd pass: adjust object-ids in constraints and look-at targets
+    // 2nd pass: adjust object-ids in constraints, look-at targets and followed paths
     for(const auto &cloned_obj: clones)
     {
         vierkant::LambdaVisitor visitor;
@@ -1624,6 +1624,10 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
             if(auto *look_at_cmp = obj.template get_component_ptr<vierkant::look_at_component_t>())
             {
                 remap_id(look_at_cmp->target);
+            }
+            if(auto *follow_cmp = obj.template get_component_ptr<vierkant::follow_path_component_t>())
+            {
+                remap_id(follow_cmp->path);
             }
             return true;
         });

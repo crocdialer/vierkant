@@ -4,6 +4,7 @@
 
 #include <glm/gtx/quaternion.hpp>
 
+#include <cmath>
 #include <deque>
 #include <ranges>
 #include <stack>
@@ -251,6 +252,16 @@ void Scene::prune_assets(const std::unordered_set<vierkant::MaterialId> &extra_l
     m_asset_provider->prune(live);
 }
 
+//! sets an object's rotation in world-space. keeps translation and scale
+static void set_global_rotation(Object3D &obj, const glm::quat &rotation)
+{
+    auto t = obj.transform() ? *obj.transform() : vierkant::transform_t{};
+    const bool absolute = obj.transform_space() & transform_component_t::ABSOLUTE_ROTATION;
+    t.rotation =
+            absolute || !obj.parent() ? rotation : glm::inverse(obj.parent()->global_transform().rotation) * rotation;
+    obj.set_transform(t);
+}
+
 void Scene::look_at(Object3D &obj) const
 {
     const auto &cmp = obj.get_component<look_at_component_t>();
@@ -269,17 +280,60 @@ void Scene::look_at(Object3D &obj) const
     if(distance < eps || glm::length(glm::cross(dir / distance, cmp.up)) < eps) { return; }
 
     // -z points at the target
-    const glm::quat rotation = glm::quatLookAt(dir / distance, cmp.up);
-
-    auto t = obj.transform() ? *obj.transform() : vierkant::transform_t{};
-    const bool absolute = obj.transform_space() & transform_component_t::ABSOLUTE_ROTATION;
-    t.rotation =
-            absolute || !obj.parent() ? rotation : glm::inverse(obj.parent()->global_transform().rotation) * rotation;
-    obj.set_transform(t);
+    set_global_rotation(obj, glm::quatLookAt(dir / distance, cmp.up));
 
     if(auto *cam_cmp = obj.get_component_ptr<camera_component_t>(); cam_cmp && cmp.auto_focus)
     {
         cam_cmp->physical.focal_distance = distance;
+    }
+}
+
+void Scene::follow_path(Object3D &obj, double animation_delta) const
+{
+    auto &cmp = obj.get_component<follow_path_component_t>();
+    if(cmp.playing)
+    {
+        cmp.current_time += static_cast<float>(animation_delta);
+        if(cmp.loop && cmp.duration > 0.f)
+        {
+            cmp.current_time = std::fmod(cmp.current_time, cmp.duration);
+            cmp.current_time += cmp.current_time < 0.f ? cmp.duration : 0.f;
+        }
+        else if(cmp.current_time >= cmp.duration || cmp.current_time < 0.f)
+        {
+            // stop at either end, a negative animation-speed plays backwards
+            cmp.current_time = std::clamp(cmp.current_time, 0.f, cmp.duration);
+            cmp.playing = false;
+        }
+    }
+
+    const auto *path_obj = object_by_id(cmp.path);
+    const auto *path_cmp = path_obj ? path_obj->get_component_ptr<path_component_t>() : nullptr;
+    if(!path_cmp) { return; }
+
+    const auto &baked = baked_path(*path_cmp);
+    const auto sample = sample_curve(baked, follow_path_progress(cmp) * curve_length(baked));
+
+    // the curve is in the path-object's space
+    const auto path_transform = path_obj->global_transform();
+    const glm::vec3 position = path_transform * sample.position;
+
+    auto t = obj.transform() ? *obj.transform() : vierkant::transform_t{};
+    const bool absolute = obj.transform_space() & transform_component_t::ABSOLUTE_TRANSLATION;
+    t.translation =
+            absolute || !obj.parent() ? position : vierkant::inverse(obj.parent()->global_transform()) * position;
+    obj.set_transform(t);
+
+    // keep the last rotation, if there is no direction or it is vertical
+    if(cmp.orient)
+    {
+        constexpr glm::vec3 up = {0.f, 1.f, 0.f};
+        const glm::vec3 dir = path_transform * (sample.position + sample.tangent) - position;
+        const float length = glm::length(dir);
+        if(length > 1.e-6f && glm::length(glm::cross(dir / length, up)) > 1.e-6f)
+        {
+            set_global_rotation(obj, glm::quatLookAt(dir / length, up));
+        }
     }
 }
 
@@ -289,13 +343,13 @@ void Scene::update(double time_delta)
     std::vector<Object3DPtr> expired;
     std::vector<Object3D *> emitters;
 
-    // look-at runs last, once the other objects have moved
-    std::vector<Object3D *> look_ats;
+    // follow-path and look-at run last, once the other objects have moved
+    std::vector<Object3D *> followers, look_ats;
 
     LambdaVisitor visitor;
     visitor.traverse(*m_root,
                      [time_delta, animation_delta = time_delta * animation_speed, frame = m_current_frame, &expired,
-                      &emitters, &look_ats](Object3D &obj) -> bool {
+                      &emitters, &followers, &look_ats](Object3D &obj) -> bool {
                          if(obj.enabled)
                          {
                              if(auto *lifetime_cmp = obj.get_component_ptr<lifetime_component_t>())
@@ -308,6 +362,7 @@ void Scene::update(double time_delta)
                                  }
                              }
                              if(obj.has_component<emitter_component_t>()) { emitters.push_back(&obj); }
+                             if(obj.has_component<follow_path_component_t>()) { followers.push_back(&obj); }
                              if(obj.has_component<look_at_component_t>()) { look_ats.push_back(&obj); }
 
                              auto animation_cmp = obj.get_component_ptr<animation_component_t>();
@@ -358,6 +413,7 @@ void Scene::update(double time_delta)
 
     for(const auto &obj: expired) { remove_object(obj); }
     for(auto *emitter: emitters) { spawn(*emitter, time_delta * animation_speed); }
+    for(auto *obj: followers) { follow_path(*obj, time_delta * animation_speed); }
     for(auto *obj: look_ats) { look_at(*obj); }
 
     // increase framenumbrs after update

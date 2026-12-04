@@ -12,6 +12,7 @@
 #include <vierkant/Image.hpp>
 #include <vierkant/Mesh.hpp>
 #include <vierkant/Object3D.hpp>
+#include <vierkant/follow_path.hpp>
 #include <vierkant/mesh_component.hpp>
 #include <vierkant/model/model_loading.hpp>
 #include <vierkant/punctual_light.hpp>
@@ -198,6 +199,9 @@ private:
 
     //! turn an object towards its target, see look_at_component_t
     void look_at(vierkant::Object3D &obj) const;
+
+    //! advance an object along its path, see follow_path_component_t
+    void follow_path(vierkant::Object3D &obj, double animation_delta) const;
 
     static constexpr char s_scene_root_name[] = "scene root";
 

@@ -452,8 +452,8 @@ private:
 };
 
 /**
- * @brief   clone_objects clones a set of objects, assigning fresh object-ids, and remapping constraints
- *          and look-at targets within the cloned set.
+ * @brief   clone_objects clones a set of objects, assigning fresh object-ids, and remapping constraints,
+ *          look-at targets and followed paths within the cloned set.
  *
  * @param   object_store    the store used to create the clones
  * @param   objects         a set of objects to clone, including their sub-trees

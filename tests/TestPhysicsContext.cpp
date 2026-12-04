@@ -757,14 +757,18 @@ TEST(PhysicsContext, clone_objects)
 
     // a look-at target inside the cloned set follows the clone, one outside is kept
     b->add_component<vierkant::look_at_component_t>({.target = id_a});
+    b->add_component<vierkant::follow_path_component_t>({.path = id_a});
     const std::set<vierkant::Object3DPtr> ab = {a, b};
     auto clones_ab = vierkant::clone_objects(*object_store, ab);
     auto *clone_a2 = clones_ab[std::distance(ab.begin(), ab.find(a))].get();
     auto *clone_b2 = clones_ab[std::distance(ab.begin(), ab.find(b))].get();
     EXPECT_EQ(clone_b2->get_component<vierkant::look_at_component_t>().target,
               clone_a2->get_component<vierkant::id_component_t>().id);
+    EXPECT_EQ(clone_b2->get_component<vierkant::follow_path_component_t>().path,
+              clone_a2->get_component<vierkant::id_component_t>().id);
     auto clones_b = vierkant::clone_objects(*object_store, {b});
     EXPECT_EQ(clones_b[0]->get_component<vierkant::look_at_component_t>().target, id_a);
+    EXPECT_EQ(clones_b[0]->get_component<vierkant::follow_path_component_t>().path, id_a);
 
     // a seed derives the same ids on every call
     auto seeded_1 = vierkant::clone_objects(*object_store, {a}, "seed");
