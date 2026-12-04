@@ -29,6 +29,7 @@
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/GearConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/PathConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
@@ -42,6 +43,8 @@
 
 
 #include <cstdarg>
+
+#include "curve_path.hpp"
 
 // template specializations for hashing
 namespace std
@@ -1162,6 +1165,13 @@ bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constrai
         };
         uint32_t obj_id1 = body_object(constraint.body_id1), obj_id2 = body_object(constraint.body_id2);
 
+        // a path-constraint: body_id1 slides along the path of a path-object, which needs no body
+        if(const auto *path = std::get_if<constraint::path_t>(&constraint.constraint))
+        {
+            obj_id2 = path->path ? resolve(path->path).value_or(0) : 0;
+            if(!obj_id1 || !obj_id2) { continue; }
+        }
+
         if(obj_id1 || obj_id2)
         {
             constraint_id = create_constraint(constraint.constraint, obj_id1, obj_id2);
@@ -1534,6 +1544,62 @@ vierkant::ConstraintId PhysicsContext::create_constraint(const constraint::const
                             m_engine->jolt.physics_system.GetBodyInterface().CreateConstraint(&settings, body1, body2);
                 }
 
+                if constexpr(std::is_same_v<T, constraint::path_t>)
+                {
+                    // objectId1 slides along the path of objectId2. in jolt the path belongs to body 1,
+                    // so the bodies swap: the body of the path-object, or the world, and then the sliding body
+                    auto path_object = path_provider ? path_provider(objectId2) : std::nullopt;
+                    if(!path_object || body1.IsInvalid()) { return ConstraintId::nil(); }
+                    const auto &[curve, transform] = *path_object;
+
+                    // jolt-bodies have no scale. resolve the auto-handles first, they change under non-uniform scale
+                    vierkant::curve_t scaled = curve;
+                    const auto handles = vierkant::curve_handles(curve);
+                    for(size_t i = 0; i < scaled.points.size(); ++i)
+                    {
+                        auto &p = scaled.points[i];
+                        p.position *= transform.scale;
+                        p.in_handle = handles[i].first * transform.scale;
+                        p.out_handle = handles[i].second * transform.scale;
+                        p.auto_handles = false;
+                    }
+                    auto baked = vierkant::bake_curve(scaled);
+
+                    // jolt needs a tangent
+                    if(vierkant::curve_length(baked) <= 0.f) { return ConstraintId::nil(); }
+
+                    // path relative to the body it is fixed to. the world is at the origin
+                    auto &body_interface = m_engine->jolt.physics_system.GetBodyInterface();
+                    const JPH::Mat44 path_to_world = JPH::Mat44::sRotationTranslation(type_cast(transform.rotation),
+                                                                                      type_cast(transform.translation));
+                    const JPH::Mat44 path_to_body =
+                            body2.IsInvalid() ? path_to_world
+                                              : body_interface.GetWorldTransform(body2).InversedRotationTranslation() *
+                                                        path_to_world;
+
+                    // the body attaches at the closest point to its center of mass, and keeps its offset to it
+                    const JPH::Vec3 center = body_interface.GetCenterOfMassPosition(body1);
+                    const float fraction = vierkant::closest_distance(
+                            baked, type_cast(path_to_world.InversedRotationTranslation() * center));
+
+                    JPH::PathConstraintSettings settings;
+                    settings.mPath = new vierkant::CurvePath(std::move(baked));
+                    settings.mPathPosition = path_to_body.GetTranslation();
+                    settings.mPathRotation = path_to_body.GetQuaternion();
+                    settings.mPathFraction = fraction;
+                    settings.mMaxFrictionForce = c.max_friction_force;
+                    settings.mPositionMotorSettings = convert_motor_settings(c.motor);
+                    settings.mRotationConstraintType = static_cast<JPH::EPathRotationConstraintType>(c.rotation);
+                    new_constraint = body_interface.CreateConstraint(&settings, body2, body1);
+
+                    if(auto *path_constraint = dynamic_cast<JPH::PathConstraint *>(new_constraint))
+                    {
+                        path_constraint->SetPositionMotorState(motor_state(c.motor.state));
+                        path_constraint->SetTargetVelocity(c.motor.target_velocity);
+                        path_constraint->SetTargetPathFraction(c.motor.target_position);
+                    }
+                }
+
                 if(new_constraint) { m_engine->jolt.constraints[new_id] = new_constraint; }
                 return new_id;
             },
@@ -1617,6 +1683,10 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
                 {
                     remap_id(body_constraint.body_id1);
                     remap_id(body_constraint.body_id2);
+                    if(auto *path = std::get_if<constraint::path_t>(&body_constraint.constraint))
+                    {
+                        remap_id(path->path);
+                    }
                 }
             }
 
@@ -1950,7 +2020,14 @@ std::shared_ptr<PhysicsScene> PhysicsScene::create(const std::shared_ptr<vierkan
 PhysicsScene::PhysicsScene(const std::shared_ptr<vierkant::ObjectStore> &object_store,
                            const vierkant::AssetProviderPtr &asset_provider)
     : Scene(object_store, asset_provider)
-{}
+{
+    m_context.path_provider = [this](uint32_t object_id) -> std::optional<PhysicsContext::path_object_t> {
+        auto *obj = object_by_id(object_id);
+        auto *path_cmp = obj ? obj->get_component_ptr<vierkant::path_component_t>() : nullptr;
+        if(!path_cmp) { return std::nullopt; }
+        return PhysicsContext::path_object_t{path_cmp->curve, obj->global_transform()};
+    };
+}
 
 }//namespace vierkant
 

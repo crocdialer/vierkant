@@ -9,6 +9,7 @@
 #include <vierkant/Mesh.hpp>
 #include <vierkant/Scene.hpp>
 #include <vierkant/character.hpp>
+#include <vierkant/curve.hpp>
 #include <vierkant/intersection.hpp>
 #include <vierkant/object_component.hpp>
 
@@ -111,6 +112,17 @@ enum class SwingType
 {
     Cone = 0,
     Pyramid = 1
+};
+
+//! how a body on a path can turn. same order as JPH::EPathRotationConstraintType
+enum class PathRotation
+{
+    Free = 0,
+    ConstrainAroundTangent = 1,
+    ConstrainAroundNormal = 2,
+    ConstrainAroundBinormal = 3,
+    ConstrainToPath = 4,
+    FullyConstrained = 5
 };
 
 struct spring_settings_t
@@ -302,7 +314,26 @@ struct swing_twist_t
     constexpr bool operator==(const vierkant::constraint::swing_twist_t &other) const = default;
 };
 
-using constraint_t = std::variant<none_t, point_t, distance_t, slider_t, hinge_t, gear_t, cone_t, swing_twist_t>;
+//! body_id1 slides along the path of a path-object. body_id2 is not used.
+//! the path is fixed to the body of the path-object, or to the world. sharp corners are not supported.
+struct path_t
+{
+    //! object with a path_component_t
+    vierkant::ObjectId path = vierkant::ObjectId::nil();
+
+    PathRotation rotation = PathRotation::Free;
+
+    //! maximum friction force along the path (N), when not driven by a motor
+    float max_friction_force = 0.f;
+
+    //! motor along the path. target position in m, target velocity in m/s
+    motor_t motor = {};
+
+    constexpr bool operator==(const vierkant::constraint::path_t &other) const = default;
+};
+
+using constraint_t =
+        std::variant<none_t, point_t, distance_t, slider_t, hinge_t, gear_t, cone_t, swing_twist_t, path_t>;
 }// namespace constraint
 
 struct physics_component_t
@@ -445,6 +476,14 @@ public:
     std::unordered_set<uint32_t> dirty_contraint_objects();
 
     collision::mesh_provider_fn mesh_provider;
+
+    //! curve and global transform of a path-object, for path-constraints
+    struct path_object_t
+    {
+        vierkant::curve_t curve;
+        vierkant::transform_t transform;
+    };
+    std::function<std::optional<path_object_t>(uint32_t objectId)> path_provider;
 
 private:
     struct engine;

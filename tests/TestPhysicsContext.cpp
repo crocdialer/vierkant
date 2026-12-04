@@ -717,7 +717,9 @@ TEST(PhysicsContext, clone_objects)
     const auto id_b = b->add_component<vierkant::id_component_t>().id;
 
     vierkant::constraint_component_t constraint_cmp = {};
-    constraint_cmp.body_constraints = {{constraint::point_t{}, id_a, id_b}, {constraint::point_t{}, id_a, outside_id}};
+    constraint_cmp.body_constraints = {{constraint::point_t{}, id_a, id_b},
+                                       {constraint::point_t{}, id_a, outside_id},
+                                       {constraint::path_t{.path = id_b}, id_a, {}}};
     a->add_component(constraint_cmp);
 
     // a body without an object-id
@@ -747,11 +749,12 @@ TEST(PhysicsContext, clone_objects)
 
     // constraints inside the set follow the clones, the outside reference is kept
     const auto &cloned_constraints = clone_a->get_component<vierkant::constraint_component_t>().body_constraints;
-    ASSERT_EQ(cloned_constraints.size(), 2);
+    ASSERT_EQ(cloned_constraints.size(), 3);
     EXPECT_EQ(cloned_constraints[0].body_id1, clone_id_a);
     EXPECT_EQ(cloned_constraints[0].body_id2, clone_id_b);
     EXPECT_EQ(cloned_constraints[1].body_id1, clone_id_a);
     EXPECT_EQ(cloned_constraints[1].body_id2, outside_id);
+    EXPECT_EQ(std::get<constraint::path_t>(cloned_constraints[2].constraint).path, clone_id_b);
 
     // originals are untouched
     EXPECT_EQ(a->get_component<vierkant::id_component_t>().id, id_a);
@@ -1086,4 +1089,195 @@ TEST(PhysicsContext, curve_path)
             EXPECT_EQ(path.GetClosestPoint(position, 0.f), vierkant::closest_distance(baked, s.position));
         }
     }
+}
+
+namespace
+{
+
+//! a curve in world-space: auto-handles resolved in local space, then the full transform
+vierkant::baked_curve_t world_curve(vierkant::curve_t curve, const vierkant::transform_t &t)
+{
+    const auto handles = vierkant::curve_handles(curve);
+    for(size_t i = 0; i < curve.points.size(); ++i)
+    {
+        auto &p = curve.points[i];
+        p.position = t.translation + t.rotation * (t.scale * p.position);
+        p.in_handle = t.rotation * (t.scale * handles[i].first);
+        p.out_handle = t.rotation * (t.scale * handles[i].second);
+        p.auto_handles = false;
+    }
+    return vierkant::bake_curve(curve);
+}
+
+struct path_run_t
+{
+    //! distance of the body to the path
+    float off_path = 0.f;
+
+    //! distance along the path
+    float along = 0.f;
+
+    //! speed of the body, at each second
+    std::vector<float> speeds;
+
+    //! rotation of the body at the end, and the frame of the path there and at the start
+    glm::quat rotation = {};
+    glm::quat frame_end = {}, frame_start = {};
+};
+
+//! frame of a curve as jolt has it: columns tangent, binormal, normal
+glm::quat curve_frame(const vierkant::baked_curve_t &baked, float distance)
+{
+    const auto s = vierkant::sample_curve(baked, distance);
+    return glm::quat_cast(glm::mat3(s.tangent, glm::cross(s.normal, s.tangent), s.normal));
+}
+
+//! a sphere with a path-constraint starts at start along the path. the path-object is turned and scaled
+path_run_t run_on_path(const std::vector<glm::vec3> &points, constraint::path_t path_constraint, bool path_body,
+                       uint32_t seconds, float start = 0.f)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+
+    const vierkant::transform_t path_transform = {.translation = {1.f, 4.f, -2.f},
+                                                  .rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0, 1, 0)),
+                                                  .scale = {2.f, 1.f, 1.f}};
+    vierkant::curve_t curve;
+    for(const auto &p: points) { curve.points.push_back({.position = p}); }
+    const auto baked = world_curve(curve, path_transform);
+
+    auto path = object_store->create_object();
+    path->set_transform(path_transform);
+    path->add_component<vierkant::path_component_t>({.curve = curve});
+    const auto path_id = path->add_component<vierkant::id_component_t>().id;
+
+    // a rail on a body: a static sensor, so the sphere does not touch it
+    if(path_body)
+    {
+        path->add_component<vierkant::physics_component_t>(
+                {.shape = collision::box_t{.half_extents = glm::vec3(.1f)}, .sensor = true});
+    }
+
+    auto sphere = object_store->create_object();
+    sphere->set_transform({.translation = vierkant::sample_curve(baked, start).position});
+    sphere->add_component<vierkant::physics_component_t>(
+            {.shape = collision::sphere_t{.radius = .2f}, .mass = 1.f, .linear_damping = 0.f});
+    const auto sphere_id = sphere->add_component<vierkant::id_component_t>().id;
+
+    if(!path_constraint.path) { path_constraint.path = path_id; }
+    vierkant::constraint_component_t constraint_cmp = {};
+    constraint_cmp.body_constraints = {{path_constraint, sphere_id, {}}};
+    sphere->add_component(constraint_cmp);
+
+    scene->add_object(path);
+    scene->add_object(sphere);
+
+    path_run_t ret;
+    for(uint32_t s = 0; s < seconds; ++s)
+    {
+        for(uint32_t i = 0; i < 60; ++i) { scene->update(1.0 / 60.0); }
+        ret.speeds.push_back(glm::length(scene->physics_context().body_interface().velocity(sphere->id())));
+    }
+
+    const glm::vec3 position = sphere->global_transform().translation;
+    ret.along = vierkant::closest_distance(baked, position);
+    ret.off_path = glm::length(vierkant::sample_curve(baked, ret.along).position - position);
+    ret.rotation = sphere->global_transform().rotation;
+    ret.frame_start = curve_frame(baked, start);
+    ret.frame_end = curve_frame(baked, ret.along);
+    return ret;
+}
+
+}// namespace
+
+TEST(PhysicsContext, path_constraint_slides)
+{
+    // downhill, with a turn
+    const std::vector<glm::vec3> points = {{0.f, 0.f, 0.f}, {1.f, -.5f, 0.f}, {2.f, -1.5f, .5f}, {3.f, -2.f, 0.f}};
+
+    // the path fixed to the world, and to a body
+    for(bool path_body: {false, true})
+    {
+        const auto run = run_on_path(points, {}, path_body, 1);
+        EXPECT_LT(run.off_path, .02f) << "path_body: " << path_body;
+        EXPECT_GT(run.along, 1.f) << "path_body: " << path_body;
+    }
+
+    // a path that does not resolve is none: the sphere falls
+    EXPECT_GT(run_on_path(points, {.path = vierkant::ObjectId::random()}, false, 1).off_path, 1.f);
+
+    // a path of length 0 is none
+    EXPECT_GT(run_on_path({{0.f, 0.f, 0.f}}, {}, false, 1).off_path, 1.f);
+}
+
+TEST(PhysicsContext, path_constraint_motor)
+{
+    // level, with turns. gravity does not move the sphere along it
+    const std::vector<glm::vec3> points = {{0.f, 0.f, 0.f}, {2.f, 0.f, -1.f}, {4.f, 0.f, 1.f}, {6.f, 0.f, 0.f}};
+
+    // a velocity-motor moves at its speed, also through the turns
+    constraint::path_t path_constraint = {};
+    path_constraint.motor.state = constraint::MotorState::Velocity;
+    path_constraint.motor.target_velocity = 2.f;
+    const auto run = run_on_path(points, path_constraint, false, 3);
+    EXPECT_LT(run.off_path, .02f);
+    EXPECT_NEAR(run.along, 6.f, .1f);
+    for(float speed: run.speeds) { EXPECT_NEAR(speed, 2.f, .05f); }
+
+    // control: without the motor it stays, also where it starts in the middle
+    for(float start: {0.f, 3.f})
+    {
+        const auto still = run_on_path(points, {}, false, 3, start);
+        EXPECT_LT(still.off_path, .02f);
+        EXPECT_NEAR(still.along, start, .05f);
+    }
+}
+
+TEST(PhysicsContext, path_constraint_rotation)
+{
+    const std::vector<glm::vec3> points = {{0.f, 0.f, 0.f}, {2.f, 0.f, -1.f}, {4.f, .5f, 1.f}, {6.f, 0.f, 0.f}};
+    constraint::path_t path_constraint = {};
+    path_constraint.motor.state = constraint::MotorState::Velocity;
+    path_constraint.motor.target_velocity = 2.f;
+
+    // angle between two rotations
+    auto angle = [](const glm::quat &a, const glm::quat &b) { return glm::angle(glm::inverse(a) * b); };
+
+    // the sphere turns with the frame of the path
+    path_constraint.rotation = constraint::PathRotation::ConstrainToPath;
+    const auto run = run_on_path(points, path_constraint, false, 2, 1.f);
+    const glm::quat expected = run.frame_end * glm::inverse(run.frame_start);
+    EXPECT_GT(angle(run.frame_start, run.frame_end), .5f);
+    EXPECT_LT(angle(run.rotation, expected), .02f);
+
+    // control: free, it does not turn
+    path_constraint.rotation = constraint::PathRotation::Free;
+    const auto free = run_on_path(points, path_constraint, false, 2, 1.f);
+    EXPECT_LT(angle(free.rotation, glm::quat(1.f, 0.f, 0.f, 0.f)), .02f);
+}
+
+TEST(PhysicsContext, path_constraint_serialization)
+{
+    constraint::path_t path_constraint = {.path = vierkant::ObjectId::random(),
+                                          .rotation = constraint::PathRotation::ConstrainToPath,
+                                          .max_friction_force = 3.f};
+    path_constraint.motor.state = constraint::MotorState::Position;
+    path_constraint.motor.target_position = 1.5f;
+
+    vierkant::constraint_component_t cmp = {};
+    cmp.body_constraints = {{path_constraint, vierkant::ObjectId::random(), {}}};
+
+    std::stringstream ss;
+    {
+        cereal::JSONOutputArchive archive(ss);
+        archive(cereal::make_nvp("cmp", cmp));
+    }
+    vierkant::constraint_component_t loaded = {};
+    {
+        cereal::JSONInputArchive archive(ss);
+        archive(cereal::make_nvp("cmp", loaded));
+    }
+    ASSERT_EQ(loaded.body_constraints.size(), 1);
+    EXPECT_EQ(loaded.body_constraints[0].constraint, cmp.body_constraints[0].constraint);
+    EXPECT_EQ(loaded.body_constraints[0].body_id1, cmp.body_constraints[0].body_id1);
 }

@@ -134,6 +134,13 @@ void serialize(Archive &archive, vierkant::constraint::swing_twist_t &c)
             cereal::make_nvp("swing_motor", c.swing_motor), cereal::make_nvp("twist_motor", c.twist_motor));
 }
 
+template<class Archive>
+void serialize(Archive &archive, vierkant::constraint::path_t &c)
+{
+    archive(cereal::make_nvp("path", c.path), cereal::make_nvp("rotation", c.rotation),
+            cereal::make_nvp("max_friction_force", c.max_friction_force), cereal::make_nvp("motor", c.motor));
+}
+
 }// namespace vierkant::constraint
 
 namespace vierkant
