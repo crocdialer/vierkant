@@ -277,6 +277,50 @@ void serialize(Archive &archive, vierkant::lifetime_component_t &lifetime_cmp)
 }
 
 template<class Archive>
+std::string save_minimal(Archive const &, const vierkant::id_component_t &id_cmp)
+{ return id_cmp.id.str(); }
+
+template<class Archive>
+void load_minimal(Archive const &, vierkant::id_component_t &id_cmp, const std::string &uuid_str)
+{ id_cmp.id = vierkant::ObjectId::from_string(uuid_str); }
+
+template<class Archive>
+void serialize(Archive &archive, vierkant::look_at_component_t &look_at_cmp)
+{
+    archive(cereal::make_optional_nvp("target", look_at_cmp.target, vierkant::ObjectId::nil()),
+            cereal::make_optional_nvp("point", look_at_cmp.point),
+            cereal::make_optional_nvp("up", look_at_cmp.up, glm::vec3(0.f, 1.f, 0.f)),
+            cereal::make_optional_nvp("auto_focus", look_at_cmp.auto_focus));
+}
+
+template<class Archive>
+void serialize(Archive &archive, vierkant::curve_point_t &point)
+{
+    archive(cereal::make_nvp("position", point.position), cereal::make_optional_nvp("in_handle", point.in_handle),
+            cereal::make_optional_nvp("out_handle", point.out_handle),
+            cereal::make_optional_nvp("auto_handles", point.auto_handles, true));
+}
+
+template<class Archive>
+void serialize(Archive &archive, vierkant::path_component_t &path_cmp)
+{
+    archive(cereal::make_nvp("points", path_cmp.curve.points),
+            cereal::make_optional_nvp("closed", path_cmp.curve.closed));
+}
+
+template<class Archive>
+void serialize(Archive &archive, vierkant::follow_path_component_t &follow_cmp)
+{
+    archive(cereal::make_optional_nvp("path", follow_cmp.path, vierkant::ObjectId::nil()),
+            cereal::make_optional_nvp("duration", follow_cmp.duration, 10.f),
+            cereal::make_optional_nvp("ease_in", follow_cmp.ease_in),
+            cereal::make_optional_nvp("ease_out", follow_cmp.ease_out),
+            cereal::make_optional_nvp("current_time", follow_cmp.current_time),
+            cereal::make_optional_nvp("playing", follow_cmp.playing, true),
+            cereal::make_optional_nvp("loop", follow_cmp.loop), cereal::make_optional_nvp("orient", follow_cmp.orient));
+}
+
+template<class Archive>
 void serialize(Archive &archive, vierkant::emitter_component_t &emitter_cmp)
 {
     archive(cereal::make_nvp("rate", emitter_cmp.rate), cereal::make_nvp("burst", emitter_cmp.burst),

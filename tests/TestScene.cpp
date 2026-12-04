@@ -5,6 +5,7 @@
 #include <serialization/component_list_json.hpp>
 #include <serialization/components.hpp>
 #include <serialization/optional_nvp_json.hpp>
+#include <vierkant/imgui/imgui_util.h>
 #include <vierkant/physics_context.hpp>
 
 using namespace vierkant;
@@ -378,6 +379,7 @@ TEST(Scene, component_list_serialization)
     };
 
     const auto light_id = LightId::random();
+    const auto object_id = ObjectId::random();
     component_list_t list;
     list.entries = {animation_component_t{.index = 2},
                     physics_component_t{.mass = 3.f},
@@ -385,7 +387,15 @@ TEST(Scene, component_list_serialization)
                     camera_component_t{.projection = camera_component_t::ORTHO},
                     lightsource_component_t{.light_id = light_id},
                     emitter_component_t{.rate = 4.0},
-                    lifetime_component_t{.remaining = 2.5}};
+                    lifetime_component_t{.remaining = 2.5},
+                    id_component_t{.id = object_id},
+                    look_at_component_t{.target = object_id, .point = {1.f, 2.f, 3.f}, .auto_focus = true},
+                    path_component_t{.curve = {.points = {{.position = {1.f, 0.f, 0.f}},
+                                                          {.position = {2.f, 0.f, 0.f},
+                                                           .in_handle = {0.f, 1.f, 0.f},
+                                                           .auto_handles = false}},
+                                               .closed = true}},
+                    follow_path_component_t{.path = object_id, .duration = 3.f, .ease_in = .5f, .loop = true}};
 
     // one object, keyed by component-id
     const std::string json = write(list);
@@ -395,7 +405,11 @@ TEST(Scene, component_list_serialization)
     std::vector<std::string> keys;
     for(const auto &m: doc["cmp"].GetObject()) { keys.emplace_back(m.name.GetString()); }
     EXPECT_EQ(keys, (std::vector<std::string>{"animation", "physics", "constraint", "camera", "lightsource", "emitter",
-                                              "lifetime"}));
+                                              "lifetime", "id", "look_at", "path", "follow_path"}));
+
+    // the id is written as a plain string
+    ASSERT_TRUE(doc["cmp"]["id"].IsString());
+    EXPECT_EQ(doc["cmp"]["id"].GetString(), object_id.str());
 
     auto expect_loaded = [&](const component_list_t &loaded) {
         ASSERT_EQ(loaded.entries.size(), list.entries.size());
@@ -410,6 +424,22 @@ TEST(Scene, component_list_serialization)
         EXPECT_EQ(std::get<lightsource_component_t>(loaded.entries[4]).light_id, light_id);
         EXPECT_EQ(std::get<emitter_component_t>(loaded.entries[5]).rate, 4.0);
         EXPECT_EQ(std::get<lifetime_component_t>(loaded.entries[6]).remaining, 2.5);
+        EXPECT_EQ(std::get<id_component_t>(loaded.entries[7]).id, object_id);
+        const auto &look_at_cmp = std::get<look_at_component_t>(loaded.entries[8]);
+        EXPECT_EQ(look_at_cmp.target, object_id);
+        EXPECT_EQ(look_at_cmp.point, glm::vec3(1.f, 2.f, 3.f));
+        EXPECT_EQ(look_at_cmp.up, glm::vec3(0.f, 1.f, 0.f));
+        EXPECT_TRUE(look_at_cmp.auto_focus);
+        EXPECT_EQ(std::get<path_component_t>(loaded.entries[9]).curve,
+                  std::get<path_component_t>(list.entries[9]).curve);
+        const auto &follow_cmp = std::get<follow_path_component_t>(loaded.entries[10]);
+        EXPECT_EQ(follow_cmp.path, object_id);
+        EXPECT_EQ(follow_cmp.duration, 3.f);
+        EXPECT_EQ(follow_cmp.ease_in, .5f);
+        EXPECT_EQ(follow_cmp.ease_out, 0.f);
+        EXPECT_TRUE(follow_cmp.playing);
+        EXPECT_TRUE(follow_cmp.loop);
+        EXPECT_FALSE(follow_cmp.orient);
         EXPECT_EQ(write(loaded), json);
     };
     expect_loaded(read(json));
@@ -441,6 +471,290 @@ TEST(Scene, component_list_serialization)
     doc.Accept(writer);
     ASSERT_NE(std::string(buffer.GetString()).find("app_array"), std::string::npos);
     expect_loaded(read(buffer.GetString()));
+}
+
+TEST(Scene, object_by_persistent_id)
+{
+    auto scene = vierkant::Scene::create();
+    auto a = scene->create_object(), b = scene->create_object();
+    const auto id_b = b->add_component<id_component_t>().id;
+    scene->add_object(a);
+    a->add_child(b);
+
+    EXPECT_FALSE(id_b.is_nil());
+    EXPECT_EQ(scene->object_by_id(id_b), b.get());
+    EXPECT_EQ(scene->object_by_id(ObjectId::random()), nullptr);
+
+    // gone with its object
+    b->remove_component<id_component_t>();
+    EXPECT_EQ(scene->object_by_id(id_b), nullptr);
+}
+
+namespace
+{
+//! world-space direction of -z
+glm::vec3 forward(const Object3D &obj) { return obj.global_transform().rotation * glm::vec3(0.f, 0.f, -1.f); }
+
+void expect_near(const glm::vec3 &lhs, const glm::vec3 &rhs, float tolerance = 1.e-5f)
+{ EXPECT_LT(glm::length(lhs - rhs), tolerance); }
+}// namespace
+
+TEST(Scene, look_at_target)
+{
+    auto scene = vierkant::Scene::create();
+    auto target = scene->create_object();
+    target->set_transform({.translation = {0.f, 0.f, -5.f}});
+    const auto target_id = target->add_component<id_component_t>().id;
+
+    auto camera = scene->create_camera();
+    camera->set_transform({.translation = {0.f, 0.f, 0.f}});
+    camera->add_component<look_at_component_t>({.target = target_id, .auto_focus = true});
+    scene->add_object(target);
+    scene->add_object(camera);
+
+    // the target moves, the camera follows in the same update
+    target->set_transform({.translation = {3.f, 0.f, 4.f}});
+    scene->update(0.0);
+    expect_near(forward(*camera), glm::vec3(.6f, 0.f, .8f));
+    EXPECT_NEAR(camera->get_component<camera_component_t>().physical.focal_distance, 5.f, 1.e-5f);
+
+    // 'point' is in the target's space
+    target->set_transform({.translation = {0.f, 0.f, -2.f},
+                           .rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.f, 1.f, 0.f)),
+                           .scale = glm::vec3(2.f)});
+    camera->get_component<look_at_component_t>().point = {0.f, 0.f, -1.f};
+    scene->update(0.0);
+    expect_near(forward(*camera), glm::normalize(glm::vec3(-2.f, 0.f, -2.f)));
+    EXPECT_NEAR(camera->get_component<camera_component_t>().physical.focal_distance, std::sqrt(8.f), 1.e-5f);
+
+    // auto-focus off: the focal distance stays
+    camera->get_component<look_at_component_t>().auto_focus = false;
+    target->set_transform({.translation = {0.f, 0.f, -10.f}});
+    camera->get_component<look_at_component_t>().point = {};
+    scene->update(0.0);
+    expect_near(forward(*camera), glm::vec3(0.f, 0.f, -1.f));
+    EXPECT_NEAR(camera->get_component<camera_component_t>().physical.focal_distance, std::sqrt(8.f), 1.e-5f);
+}
+
+TEST(Scene, look_at_parent_space)
+{
+    auto scene = vierkant::Scene::create();
+    auto parent = scene->create_object();
+    parent->set_transform({.translation = {1.f, 0.f, 0.f},
+                           .rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.f, 1.f, 0.f)),
+                           .scale = glm::vec3(2.f)});
+    auto obj = scene->create_object();
+    obj->set_transform({.translation = {0.f, 1.f, 0.f}});
+    obj->add_component<look_at_component_t>({.point = {5.f, 2.f, 0.f}});
+    parent->add_child(obj);
+    scene->add_object(parent);
+
+    // relative rotation, the parent's is compensated. translation is untouched
+    scene->update(0.0);
+    expect_near(forward(*obj), glm::vec3(1.f, 0.f, 0.f));
+    expect_near(obj->transform()->translation, glm::vec3(0.f, 1.f, 0.f));
+
+    // world-space rotation
+    obj->set_transform_space(transform_component_t::ABSOLUTE_ROTATION);
+    obj->get_component<look_at_component_t>().point = {1.f, 2.f, -4.f};
+    scene->update(0.0);
+    expect_near(forward(*obj), glm::vec3(0.f, 0.f, -1.f));
+}
+
+TEST(Scene, look_at_keeps_rotation)
+{
+    auto scene = vierkant::Scene::create();
+    auto target = scene->create_object();
+    const auto target_id = target->add_component<id_component_t>().id;
+    auto obj = scene->create_object();
+    const auto rotation = glm::angleAxis(1.f, glm::vec3(0.f, 1.f, 0.f));
+    obj->set_transform({.rotation = rotation});
+    obj->add_component<look_at_component_t>({.target = target_id});
+    scene->add_object(obj);
+    scene->add_object(target);
+
+    auto expect_kept = [&] {
+        scene->update(0.0);
+        EXPECT_EQ(obj->transform()->rotation, rotation);
+    };
+
+    // straight above, parallel to 'up'
+    target->set_transform({.translation = {0.f, 3.f, 0.f}});
+    expect_kept();
+
+    // same position
+    target->set_transform({});
+    expect_kept();
+
+    // the target is gone, from a spot that would turn the object
+    target->set_transform({.translation = {2.f, 0.f, 0.f}});
+    scene->remove_object(target);
+    target.reset();
+    expect_kept();
+
+    // an id that was never assigned
+    obj->get_component<look_at_component_t>().target = ObjectId::random();
+    expect_kept();
+}
+
+namespace
+{
+//! a straight path of length 10 along +x, in its object's space
+Object3DPtr create_path(const ScenePtr &scene, const transform_t &transform = {})
+{
+    auto path = scene->create_object();
+    path->set_transform(transform);
+    path->add_component<path_component_t>(
+            {.curve = {.points = {{.position = {0.f, 0.f, 0.f}}, {.position = {10.f, 0.f, 0.f}}}}});
+    path->add_component<id_component_t>();
+    scene->add_object(path);
+    return path;
+}
+
+Object3DPtr create_follower(const ScenePtr &scene, const Object3DPtr &path, follow_path_component_t cmp = {})
+{
+    auto obj = scene->create_object();
+    obj->set_transform({});
+    cmp.path = path->get_component<id_component_t>().id;
+    obj->add_component(cmp);
+    scene->add_object(obj);
+    return obj;
+}
+}// namespace
+
+TEST(Scene, follow_path_moves)
+{
+    auto scene = vierkant::Scene::create();
+    auto path = create_path(scene, {.translation = {0.f, 5.f, 0.f}});
+    auto follower = create_follower(scene, path);
+
+    // a child of a moved, turned and scaled parent ends up at the same place
+    auto parent = scene->create_object();
+    parent->set_transform({.translation = {1.f, 2.f, 3.f},
+                           .rotation = glm::angleAxis(1.f, glm::vec3(0.f, 1.f, 0.f)),
+                           .scale = glm::vec3(2.f)});
+    auto child = create_follower(scene, path);
+    scene->remove_object(child);
+    parent->add_child(child);
+    scene->add_object(parent);
+
+    scene->update(1.0);
+    expect_near(follower->global_transform().translation, {1.f, 5.f, 0.f});
+    expect_near(child->global_transform().translation, {1.f, 5.f, 0.f});
+
+    scene->update(4.0);
+    expect_near(follower->global_transform().translation, {5.f, 5.f, 0.f});
+
+    // paused by the scene, or by the component
+    scene->animation_speed = 0.0;
+    scene->update(1.0);
+    expect_near(follower->global_transform().translation, {5.f, 5.f, 0.f});
+    scene->animation_speed = 1.0;
+    follower->get_component<follow_path_component_t>().playing = false;
+    scene->update(1.0);
+    expect_near(follower->global_transform().translation, {5.f, 5.f, 0.f});
+
+    // stops at the end
+    follower->get_component<follow_path_component_t>().playing = true;
+    scene->update(10.0);
+    expect_near(follower->global_transform().translation, {10.f, 5.f, 0.f});
+    EXPECT_FALSE(follower->get_component<follow_path_component_t>().playing);
+    EXPECT_EQ(follower->get_component<follow_path_component_t>().current_time, 10.f);
+}
+
+TEST(Scene, follow_path_loop)
+{
+    auto scene = vierkant::Scene::create();
+    auto path = create_path(scene);
+    auto follower = create_follower(scene, path, {.loop = true});
+
+    scene->update(12.0);
+    expect_near(follower->global_transform().translation, {2.f, 0.f, 0.f});
+    EXPECT_TRUE(follower->get_component<follow_path_component_t>().playing);
+
+    // backwards, across the start
+    scene->animation_speed = -1.0;
+    scene->update(3.0);
+    expect_near(follower->global_transform().translation, {9.f, 0.f, 0.f}, 1.e-4f);
+
+    // backwards without loop: stops at the start
+    follower->get_component<follow_path_component_t>().loop = false;
+    scene->update(10.0);
+    expect_near(follower->global_transform().translation, {0.f, 0.f, 0.f});
+    EXPECT_FALSE(follower->get_component<follow_path_component_t>().playing);
+}
+
+TEST(Scene, follow_path_ease)
+{
+    // peak speed is 1 / (10 - 2) of the path per second
+    follow_path_component_t cmp = {.duration = 10.f, .ease_in = 2.f, .ease_out = 2.f};
+    auto progress = [&cmp](float t) {
+        cmp.current_time = t;
+        return follow_path_progress(cmp);
+    };
+    EXPECT_FLOAT_EQ(progress(0.f), 0.f);
+    EXPECT_FLOAT_EQ(progress(1.f), .03125f);
+    EXPECT_FLOAT_EQ(progress(2.f), .125f);
+    EXPECT_FLOAT_EQ(progress(5.f), .5f);
+    EXPECT_FLOAT_EQ(progress(9.f), 1.f - .03125f);
+    EXPECT_FLOAT_EQ(progress(10.f), 1.f);
+
+    // eases longer than the duration share it. monotonic, and the speed is continuous
+    cmp = {.duration = 10.f, .ease_in = 10.f, .ease_out = 30.f};
+    constexpr float dt = .01f;
+    float last = 0.f, last_step = 0.f;
+    for(float t = dt; t <= 10.f; t += dt)
+    {
+        const float p = progress(t), step = p - last;
+        EXPECT_GE(step, 0.f);
+        EXPECT_LT(std::abs(step - last_step), 1.e-4f);
+        last = p;
+        last_step = step;
+    }
+    EXPECT_NEAR(last, 1.f, 1.e-4f);
+
+    // no duration: at the end
+    cmp = {.duration = 0.f};
+    EXPECT_EQ(progress(0.f), 1.f);
+}
+
+TEST(Scene, follow_path_orient_and_look_at)
+{
+    // turned, so the path runs along +z. without 'orient', -z would point forward
+    auto scene = vierkant::Scene::create();
+    auto path = create_path(scene, {.rotation = glm::angleAxis(-glm::half_pi<float>(), glm::vec3(0.f, 1.f, 0.f))});
+    auto follower = create_follower(scene, path, {.orient = true});
+
+    scene->update(5.0);
+    expect_near(follower->global_transform().translation, {0.f, 0.f, 5.f});
+    expect_near(forward(*follower), {0.f, 0.f, 1.f});
+
+    // look-at runs after the move, in the same update
+    follower->add_component<look_at_component_t>({.point = {3.f, 0.f, 8.f}});
+    scene->update(1.0);
+    expect_near(follower->global_transform().translation, {0.f, 0.f, 6.f});
+    expect_near(forward(*follower), glm::normalize(glm::vec3(3.f, 0.f, 2.f)));
+}
+
+TEST(Scene, follow_path_edit_and_missing_path)
+{
+    auto scene = vierkant::Scene::create();
+    auto path = create_path(scene);
+    auto follower = create_follower(scene, path);
+
+    scene->update(5.0);
+    expect_near(follower->global_transform().translation, {5.f, 0.f, 0.f});
+
+    // a changed curve is baked again
+    path->get_component<path_component_t>().curve.points[1].position = {20.f, 0.f, 0.f};
+    scene->update(0.0);
+    expect_near(follower->global_transform().translation, {10.f, 0.f, 0.f});
+
+    // the path is gone: the follower stays where it is
+    scene->remove_object(path);
+    path.reset();
+    scene->update(1.0);
+    expect_near(follower->global_transform().translation, {10.f, 0.f, 0.f});
 }
 
 TEST(Scene, component_hooks)
@@ -585,4 +899,148 @@ TEST(Scene, emitter_angular_speed)
     }
     // random axes, not one for all
     EXPECT_GT(max_angle, glm::half_pi<float>());
+}
+
+TEST(Scene, object_ref_candidates)
+{
+    auto scene = vierkant::Scene::create();
+    auto plain = scene->create_object(), editor = scene->create_object(), editor_child = scene->create_object();
+    auto instance = scene->create_object(), inner = scene->create_object(), inner_with_id = scene->create_object();
+    auto bone = scene->create_object(), below_bone = scene->create_object();
+
+    editor->layers = LAYER_EDITOR;
+    instance->add_component<subscene_component_t>().scene_id = SceneId::random();
+    inner_with_id->add_component<id_component_t>();
+    bone->add_component<bone_component_t>();
+
+    for(const auto &obj: {plain, editor, instance, bone}) { scene->add_object(obj); }
+    editor->add_child(editor_child);
+    instance->add_child(inner);
+    instance->add_child(inner_with_id);
+    bone->add_child(below_bone);
+
+    // not saved without an id: the instance and its content, the bone. editor-layer: never.
+    const std::vector<Object3D *> expected = {plain.get(), inner_with_id.get(), below_bone.get()};
+    EXPECT_EQ(gui::object_ref_candidates(*scene->root()), expected);
+
+    // filter
+    const auto filtered =
+            gui::object_ref_candidates(*scene->root(), [&](const Object3D &obj) { return &obj != plain.get(); });
+    EXPECT_EQ(filtered, std::vector<Object3D *>({inner_with_id.get(), below_bone.get()}));
+}
+
+TEST(EditorUI, project_to_screen)
+{
+    constexpr glm::vec2 screen = {800.f, 600.f};
+    auto scene = vierkant::Scene::create();
+    auto camera = scene->create_object();
+    camera->set_transform({});
+    auto &cam_cmp = camera->add_component<camera_component_t>();
+
+    // straight ahead: the center
+    auto center = gui::project_to_screen({0.f, 0.f, -5.f}, *camera, screen);
+    ASSERT_TRUE(center);
+    EXPECT_NEAR(center->x, 400.f, 1.e-3f);
+    EXPECT_NEAR(center->y, 300.f, 1.e-3f);
+
+    // on the upper edge of the view, screen-y points down
+    const float top = 5.f * std::tan(.5f * cam_cmp.physical.fovy());
+    auto upper_edge = gui::project_to_screen({0.f, top, -5.f}, *camera, screen);
+    ASSERT_TRUE(upper_edge);
+    EXPECT_NEAR(upper_edge->x, 400.f, 1.e-3f);
+    EXPECT_NEAR(upper_edge->y, 0.f, 1.e-2f);
+
+    // on the right edge, with the aspect of the screen
+    auto right_edge = gui::project_to_screen({top * screen.x / screen.y, 0.f, -5.f}, *camera, screen);
+    ASSERT_TRUE(right_edge);
+    EXPECT_NEAR(right_edge->x, 800.f, 1.e-2f);
+
+    // the camera moves and turns: a point straight ahead stays in the center
+    camera->set_transform({.translation = {1.f, 2.f, 3.f}, .rotation = glm::quat(glm::vec3(0.f, 1.f, 0.f))});
+    const glm::vec3 ahead = camera->global_transform() * glm::vec3(0.f, 0.f, -5.f);
+    center = gui::project_to_screen(ahead, *camera, screen);
+    ASSERT_TRUE(center);
+    EXPECT_NEAR(center->x, 400.f, 1.e-2f);
+    EXPECT_NEAR(center->y, 300.f, 1.e-2f);
+
+    // behind the camera
+    EXPECT_FALSE(gui::project_to_screen(camera->global_transform() * glm::vec3(0.f, 0.f, 5.f), *camera, screen));
+
+    // ortho: the edges of the box
+    cam_cmp.projection = camera_component_t::ORTHO;
+    cam_cmp.ortho = {.left = -4.f, .right = 4.f, .bottom = -3.f, .top = 3.f, .near_ = 0.f, .far_ = 100.f};
+    auto corner = gui::project_to_screen(camera->global_transform() * glm::vec3(4.f, 3.f, -5.f), *camera, screen);
+    ASSERT_TRUE(corner);
+    EXPECT_NEAR(corner->x, 800.f, 1.e-2f);
+    EXPECT_NEAR(corner->y, 0.f, 1.e-2f);
+}
+
+TEST(EditorUI, curve_part_position)
+{
+    // the path-object: moved, turned and scaled
+    const transform_t transform = {.translation = {1.f, 2.f, 3.f},
+                                   .rotation = glm::quat(glm::vec3(0.f, .7f, 0.f)),
+                                   .scale = glm::vec3(2.f)};
+    curve_t curve = {.points = {{.position = {0.f, 0.f, 0.f}}, {.position = {1.f, 0.f, -2.f}},
+                                {.position = {3.f, 0.f, -2.f}}}};
+
+    // a point moves to the world-space position
+    const glm::vec3 target = {-4.f, 1.f, 7.f};
+    gui::set_curve_part_position(curve, transform, 0, gui::CurvePart::Point, target);
+    expect_near(gui::curve_part_position(curve, transform, 0, gui::CurvePart::Point), target, 1.e-4f);
+    EXPECT_TRUE(curve.points[0].auto_handles);
+
+    // a handle: the point becomes free, the other handle turns and keeps its length
+    const float in_length = glm::length(curve_handles(curve)[1].first);
+    const glm::vec3 position = curve.points[1].position;
+    const glm::vec3 handle_target = transform * (position + glm::vec3(0.f, 1.f, 0.f));
+    gui::set_curve_part_position(curve, transform, 1, gui::CurvePart::OutHandle, handle_target);
+
+    EXPECT_FALSE(curve.points[1].auto_handles);
+    expect_near(curve.points[1].position, position);
+    expect_near(gui::curve_part_position(curve, transform, 1, gui::CurvePart::OutHandle), handle_target, 1.e-4f);
+    expect_near(curve.points[1].in_handle, glm::vec3(0.f, -in_length, 0.f), 1.e-4f);
+
+    // a handle of length zero leaves the other one alone
+    const glm::vec3 in_handle = curve.points[1].in_handle;
+    gui::set_curve_part_position(curve, transform, 1, gui::CurvePart::OutHandle, transform * position);
+    expect_near(curve.points[1].out_handle, glm::vec3(0.f), 1.e-4f);
+    expect_near(curve.points[1].in_handle, in_handle);
+}
+
+TEST(EditorUI, curve_markers)
+{
+    constexpr glm::vec2 screen = {800.f, 600.f};
+    auto scene = vierkant::Scene::create();
+    auto camera = scene->create_object();
+    camera->set_transform({});
+    camera->add_component<camera_component_t>();
+
+    curve_t curve = {.points = {{.position = {-1.f, 0.f, -5.f}}, {.position = {0.f, .5f, -5.f}},
+                                {.position = {1.f, 0.f, -5.f}}}};
+
+    // open: no in-handle at the start, no out-handle at the end
+    using enum gui::CurvePart;
+    auto markers = gui::curve_markers(curve, {}, *camera, screen);
+    std::vector<std::pair<size_t, gui::CurvePart>> parts;
+    for(const auto &m: markers) { parts.emplace_back(m.index, m.part); }
+    const std::vector<std::pair<size_t, gui::CurvePart>> expected = {
+            {0, Point}, {0, OutHandle}, {1, Point}, {1, InHandle}, {1, OutHandle}, {2, Point}, {2, InHandle}};
+    EXPECT_EQ(parts, expected);
+    EXPECT_EQ(markers[2].position, *gui::project_to_screen({0.f, .5f, -5.f}, *camera, screen));
+
+    // closed: all handles
+    curve.closed = true;
+    EXPECT_EQ(gui::curve_markers(curve, {}, *camera, screen).size(), 9);
+
+    // a point behind the camera hides its handles too, also one in front of the camera
+    curve.points[0] = {.position = {0.f, 0.f, 5.f}, .out_handle = {0.f, 0.f, -20.f}, .auto_handles = false};
+    ASSERT_TRUE(gui::project_to_screen(curve.points[0].position + curve.points[0].out_handle, *camera, screen));
+    for(const auto &m: gui::curve_markers(curve, {}, *camera, screen)) { EXPECT_NE(m.index, 0); }
+
+    // picking: the closest marker within the radius
+    const std::vector<gui::curve_marker_t> some = {{0, Point, {100.f, 100.f}}, {1, InHandle, {110.f, 100.f}}};
+    EXPECT_EQ(gui::pick_curve_marker(some, {107.f, 100.f}, 8.f)->index, 1);
+    EXPECT_EQ(gui::pick_curve_marker(some, {102.f, 100.f}, 8.f)->index, 0);
+    EXPECT_FALSE(gui::pick_curve_marker(some, {100.f, 120.f}, 8.f));
 }

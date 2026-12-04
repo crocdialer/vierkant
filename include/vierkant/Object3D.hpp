@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <crocore/NamedUUID.hpp>
 #include <crocore/crocore.hpp>
 #include <crocore/fixed_size_free_list.h>
 #include <entt/entity/registry.hpp>
@@ -82,6 +83,34 @@ struct timer_component_t
     duration_t duration, total;
     timer_fn_t timer_fn;
     bool repeat = false;
+};
+
+DEFINE_NAMED_UUID(ObjectId)
+
+//! persistent object-id, added once another object references this one
+struct id_component_t
+{
+    VIERKANT_ENABLE_AS_COMPONENT();
+
+    vierkant::ObjectId id;
+};
+
+//! turns its object, so that -z points at a target. runs at the end of Scene::update
+struct look_at_component_t
+{
+    VIERKANT_ENABLE_AS_COMPONENT();
+
+    //! object to look at, see id_component_t. nil: look at 'point'
+    vierkant::ObjectId target = vierkant::ObjectId::nil();
+
+    //! point in the target's space, or in world-space without a target
+    glm::vec3 point = {};
+
+    //! world-space up-direction
+    glm::vec3 up = {0.f, 1.f, 0.f};
+
+    //! cameras only: set the focal distance to the distance of the point
+    bool auto_focus = false;
 };
 
 //! removes its object from the scene, once 'remaining' reaches zero. only counts down while enabled.

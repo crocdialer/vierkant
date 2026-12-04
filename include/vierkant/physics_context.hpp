@@ -9,13 +9,13 @@
 #include <vierkant/Mesh.hpp>
 #include <vierkant/Scene.hpp>
 #include <vierkant/character.hpp>
+#include <vierkant/curve.hpp>
 #include <vierkant/intersection.hpp>
 #include <vierkant/object_component.hpp>
 
 namespace vierkant
 {
 
-DEFINE_NAMED_UUID(BodyId)
 DEFINE_NAMED_UUID(CollisionShapeId)
 DEFINE_NAMED_UUID(ConstraintId)
 
@@ -112,6 +112,17 @@ enum class SwingType
 {
     Cone = 0,
     Pyramid = 1
+};
+
+//! how a body on a path can turn. same order as JPH::EPathRotationConstraintType
+enum class PathRotation
+{
+    Free = 0,
+    ConstrainAroundTangent = 1,
+    ConstrainAroundNormal = 2,
+    ConstrainAroundBinormal = 3,
+    ConstrainToPath = 4,
+    FullyConstrained = 5
 };
 
 struct spring_settings_t
@@ -303,7 +314,30 @@ struct swing_twist_t
     constexpr bool operator==(const vierkant::constraint::swing_twist_t &other) const = default;
 };
 
-using constraint_t = std::variant<none_t, point_t, distance_t, slider_t, hinge_t, gear_t, cone_t, swing_twist_t>;
+//! body_id1 slides along the path of a path-object. body_id2 is not used.
+//! the path is fixed to the body of the path-object, or to the world. sharp corners are not supported.
+struct path_t
+{
+    //! object with a path_component_t
+    vierkant::ObjectId path = vierkant::ObjectId::nil();
+
+    //! point of the body that rides on the path, relative to its center of mass, in body space.
+    //! the body moves onto the path with this point when the constraint is made
+    glm::vec3 point{0.f};
+
+    PathRotation rotation = PathRotation::Free;
+
+    //! maximum friction force along the path (N), when not driven by a motor
+    float max_friction_force = 0.f;
+
+    //! motor along the path. target position in m, target velocity in m/s
+    motor_t motor = {};
+
+    constexpr bool operator==(const vierkant::constraint::path_t &other) const = default;
+};
+
+using constraint_t =
+        std::variant<none_t, point_t, distance_t, slider_t, hinge_t, gear_t, cone_t, swing_twist_t, path_t>;
 }// namespace constraint
 
 struct physics_component_t
@@ -319,7 +353,6 @@ struct physics_component_t
         REMOVE
     } mode = INACTIVE;
 
-    vierkant::BodyId body_id = {};
     collision::shape_t shape = collision::none_t{};
     std::optional<vierkant::transform_t> shape_transform = {};
     float mass = 0.f;
@@ -341,15 +374,15 @@ struct physics_component_t
     std::optional<vierkant::character_t> character = {};
 };
 
-//! constraints can be attached to arbitrary objects and reference via vierkant::BodyId
+//! constraints can be attached to arbitrary objects and reference bodies by their object-id, see id_component_t
 struct constraint_component_t
 {
     VIERKANT_ENABLE_AS_COMPONENT();
     struct body_constraint_t
     {
         constraint::constraint_t constraint = constraint::none_t{};
-        vierkant::BodyId body_id1 = vierkant::BodyId::nil();
-        vierkant::BodyId body_id2 = vierkant::BodyId::nil();
+        vierkant::ObjectId body_id1 = vierkant::ObjectId::nil();
+        vierkant::ObjectId body_id2 = vierkant::ObjectId::nil();
     };
     std::vector<body_constraint_t> body_constraints;
 };
@@ -421,7 +454,11 @@ public:
     //! read simulation-results (ground-state) back into a character. no-op if the object is not a character
     void read_character_state(uint32_t objectId, vierkant::character_t &character) const;
 
-    bool add_constraints(uint32_t objectId, const vierkant::constraint_component_t &constraint_cmp);
+    //! maps an object-id to an object/entity-id, nothing if not found
+    using resolve_fn_t = std::function<std::optional<uint32_t>(const vierkant::ObjectId &)>;
+
+    bool add_constraints(uint32_t objectId, const vierkant::constraint_component_t &constraint_cmp,
+                         const resolve_fn_t &resolve);
     void remove_constraints(uint32_t objectId);
 
     void set_callbacks(uint32_t objectId, const callbacks_t &callbacks);
@@ -440,23 +477,35 @@ public:
     vierkant::ConstraintId create_constraint(const constraint::constraint_t &constraint, uint32_t objectId1,
                                              uint32_t objectId2);
 
+    //! objects whose constraints need a rebuild. includes path-constraints whose path has changed
     std::unordered_set<uint32_t> dirty_contraint_objects();
 
     collision::mesh_provider_fn mesh_provider;
 
+    //! curve and global transform of a path-object, for path-constraints
+    struct path_object_t
+    {
+        vierkant::curve_t curve;
+        vierkant::transform_t transform;
+    };
+    std::function<std::optional<path_object_t>(uint32_t objectId)> path_provider;
+
 private:
+    //! moves the bodies on changed paths with their path, before the rebuild
+    void carry_path_bodies(uint32_t objectId);
+
     struct engine;
     std::unique_ptr<engine, std::function<void(engine *)>> m_engine;
 };
 
 /**
- * @brief   clone_objects clones a set of objects, assigning fresh physics body-ids and remapping
- *          constraints within the cloned set.
+ * @brief   clone_objects clones a set of objects, assigning fresh object-ids, and remapping constraints,
+ *          look-at targets and followed paths within the cloned set.
  *
  * @param   object_store    the store used to create the clones
  * @param   objects         a set of objects to clone, including their sub-trees
- * @param   instance_seed   optional seed. when provided, new body-ids are derived deterministically from it
- *                          (stable across reloads, e.g. for sub-scene instances); otherwise fresh random ids
+ * @param   instance_seed   optional seed. when provided, new object-ids are derived deterministically
+ *                          from it (stable across reloads, e.g. for sub-scene instances); otherwise fresh random ids
  *                          are used (e.g. copy/paste).
  * @return  the cloned objects
  */

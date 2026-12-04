@@ -55,6 +55,7 @@ TEST(SceneData, round_trip)
     parent->set_transform({.translation = {1.f, 2.f, 3.f}});
     parent->add_component<physics_component_t>({.mass = 2.f});
     parent->add_component<lifetime_component_t>({.remaining = 5.0});
+    const auto parent_id = parent->add_component<id_component_t>().id;
 
     auto child = scene->create_object();
     child->name = "child";
@@ -112,6 +113,8 @@ TEST(SceneData, round_trip)
     EXPECT_EQ(parent2->transform()->translation, glm::vec3(1.f, 2.f, 3.f));
     EXPECT_EQ(parent2->get_component<physics_component_t>().mass, 2.f);
     EXPECT_EQ(parent2->get_component<lifetime_component_t>().remaining, 5.0);
+    EXPECT_EQ(parent2->get_component<id_component_t>().id, parent_id);
+    EXPECT_EQ(scene2->object_by_id(parent_id), parent2);
     ASSERT_EQ(parent2->children.size(), 1);
     EXPECT_FALSE(parent2->children[0]->enabled);
     EXPECT_EQ(parent2->children[0]->transform_space(), transform_component_t::ABSOLUTE_ROTATION);
@@ -160,11 +163,12 @@ TEST(SceneData, sub_scene_instances)
 {
     // sub-scene: one physics body
     const auto sub_id = SceneId::random();
-    const auto body_id = BodyId::random();
+    const auto object_id = ObjectId::random();
     scene_data_t sub;
     auto &body_node = sub.nodes.emplace_back();
     body_node.name = "body";
-    body_node.components.entries.emplace_back(physics_component_t{.body_id = body_id, .mass = 1.f});
+    body_node.components.entries.emplace_back(physics_component_t{.mass = 1.f});
+    body_node.components.entries.emplace_back(id_component_t{.id = object_id});
     sub.scene_roots = {0};
 
     // top scene: a plain node, then two instances of the sub-scene
@@ -183,10 +187,6 @@ TEST(SceneData, sub_scene_instances)
     auto build = [&](const Scene &scene) {
         return create_scene_objects(scene, {{SceneId::random(), &top, &no_meshes}, {sub_id, &sub, &no_meshes}});
     };
-    auto body_of = [](const Object3DPtr &slot) {
-        EXPECT_EQ(slot->children.size(), 1);
-        return slot->children.front()->get_component<physics_component_t>().body_id;
-    };
 
     auto scene = Scene::create(), scene2 = Scene::create();
     auto built = build(*scene);
@@ -197,13 +197,17 @@ TEST(SceneData, sub_scene_instances)
     EXPECT_EQ(slot_a->get_component<subscene_component_t>().scene_id, sub_id);
     EXPECT_TRUE(built[0].objects[0]->children.empty());
 
-    // body-ids come from the seed "root/<node index>", see clone_objects
-    EXPECT_EQ(body_of(slot_a), BodyId::from_name("root/1" + body_id.str()));
-    EXPECT_EQ(body_of(slot_b), BodyId::from_name("root/2" + body_id.str()));
+    // object-ids come from the seed "root/<node index>", see clone_objects
+    auto id_of = [](const Object3DPtr &slot) {
+        EXPECT_EQ(slot->children.size(), 1);
+        return slot->children.front()->get_component<id_component_t>().id;
+    };
+    EXPECT_EQ(id_of(slot_a), ObjectId::from_name("root/1" + object_id.str()));
+    EXPECT_EQ(id_of(slot_b), ObjectId::from_name("root/2" + object_id.str()));
 
     // stable across builds
     auto built2 = build(*scene2);
-    EXPECT_EQ(body_of(built2[0].objects[1]), body_of(slot_a));
+    EXPECT_EQ(id_of(built2[0].objects[1]), id_of(slot_a));
 
     // a sub-scene instance is written as its scene_id only
     auto data = create_scene_data(*built[0].root);

@@ -22,7 +22,19 @@ bool DEMO_GUI = false;
 struct ui_state_t
 {
     glm::ivec2 last_click;
+
+    //! the last left-click selected a point of a path, not an object
+    bool curve_click = false;
 };
+
+//! a selected curve-part is valid while its object is selected and still has that point
+static bool curve_selection_valid(const vierkant::gui::curve_selection_t &sel,
+                                  const std::set<vierkant::Object3DPtr> &selected_objects)
+{
+    const auto *path_cmp =
+            sel.object ? sel.object->get_component_ptr<vierkant::path_component_t>() : nullptr;
+    return path_cmp && selected_objects.contains(sel.object) && sel.index < path_cmp->curve.points.size();
+}
 
 void VierkantEd::toggle_ortho_camera()
 {
@@ -202,6 +214,18 @@ void VierkantEd::create_ui()
 
                 case vierkant::Key::_DELETE:
                 case vierkant::Key::_BACKSPACE:
+                    // a selected point is removed, not its path. a selected handle: nothing
+                    if(m_curve_selection && curve_selection_valid(*m_curve_selection, m_selected_objects))
+                    {
+                        if(m_curve_selection->part == vierkant::gui::CurvePart::Point)
+                        {
+                            auto &points = m_curve_selection->object->get_component<vierkant::path_component_t>()
+                                                   .curve.points;
+                            points.erase(points.begin() + static_cast<ptrdiff_t>(m_curve_selection->index));
+                            m_curve_selection.reset();
+                        }
+                        break;
+                    }
                     for(const auto &obj: m_selected_objects)
                     {
                         // deleting the camera we look through would leave it detached from the graph
@@ -692,14 +716,37 @@ void VierkantEd::create_ui()
             ImGui::Checkbox("simulate", &m_settings.physics_playback);
             ImGui::Spacing();
 
-            vierkant::gui::draw_scene_ui(m_scene, m_render_camera, &m_selected_objects);
+            vierkant::gui::draw_scene_ui(m_scene, m_render_camera, &m_selected_objects, &m_curve_selection);
             ImGui::End();
         }
     };
 
     // object/view manipulation
     m_gui_context.delegates["guizmo"].fn = [this] {
-        if(!m_selected_objects.empty())
+        if(m_curve_selection && !curve_selection_valid(*m_curve_selection, m_selected_objects))
+        {
+            m_curve_selection.reset();
+        }
+
+        // a selected point or handle: translate only, along the axes of its path in local-space
+        if(m_curve_selection)
+        {
+            const auto &[object, index, part] = *m_curve_selection;
+            auto &curve = object->get_component<vierkant::path_component_t>().curve;
+            const auto path_transform = object->global_transform();
+            vierkant::transform_t transform = {
+                    .translation = vierkant::gui::curve_part_position(curve, path_transform, index, part),
+                    .rotation = path_transform.rotation};
+
+            const auto type = m_settings.current_guizmo == vierkant::gui::GuizmoType::INACTIVE
+                                      ? vierkant::gui::GuizmoType::INACTIVE
+                                      : vierkant::gui::GuizmoType::TRANSLATE;
+            if(vierkant::gui::draw_transform_guizmo(transform, m_render_camera, type, m_settings.guizmo_space))
+            {
+                vierkant::gui::set_curve_part_position(curve, path_transform, index, part, transform.translation);
+            }
+        }
+        else if(!m_selected_objects.empty())
         {
             vierkant::gui::draw_transform_guizmo(m_selected_objects, m_render_camera, m_settings.current_guizmo,
                                                  m_settings.guizmo_space);
@@ -731,6 +778,48 @@ void VierkantEd::create_ui()
         }
     };
 
+    // points and handles of the selected paths
+    m_gui_context.delegates["paths"].fn = [this] {
+        const glm::vec2 screen = {ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y};
+        auto *draw_list = ImGui::GetBackgroundDrawList();
+        constexpr ImU32 point_color = IM_COL32(255, 204, 51, 255);
+        constexpr ImU32 free_handle_color = IM_COL32(255, 255, 255, 220);
+        constexpr ImU32 auto_handle_color = IM_COL32(255, 255, 255, 90);
+        constexpr ImU32 selected_color = IM_COL32(80, 200, 255, 255);
+
+        for(const auto &obj: m_selected_objects)
+        {
+            const auto *path_cmp = obj->get_component_ptr<vierkant::path_component_t>();
+            if(!path_cmp) { continue; }
+
+            const auto &curve = path_cmp->curve;
+            const auto markers =
+                    vierkant::gui::curve_markers(curve, obj->global_transform(), *m_render_camera, screen);
+
+            // handles come right after their point
+            ImVec2 point_pos = {};
+
+            for(const auto &[index, part, position]: markers)
+            {
+                const ImVec2 pos = {position.x, position.y};
+                const bool selected = m_curve_selection && m_curve_selection->object == obj &&
+                                      m_curve_selection->index == index && m_curve_selection->part == part;
+
+                if(part == vierkant::gui::CurvePart::Point)
+                {
+                    point_pos = pos;
+                    draw_list->AddCircleFilled(pos, selected ? 7.f : 5.f, selected ? selected_color : point_color);
+                    continue;
+                }
+                const ImU32 handle_color = selected                         ? selected_color
+                                           : curve.points[index].auto_handles ? auto_handle_color
+                                                                              : free_handle_color;
+                draw_list->AddLine(point_pos, pos, handle_color);
+                draw_list->AddCircle(pos, selected ? 6.f : 4.f, handle_color, 0, selected ? 2.f : 1.f);
+            }
+        }
+    };
+
     // imgui demo window
     m_gui_context.delegates["demo"].fn = [] {
         if(DEMO_GUI) { ImGui::ShowDemoWindow(&DEMO_GUI); }
@@ -751,11 +840,35 @@ void VierkantEd::create_ui()
             {
                 m_selected_objects.clear();
                 m_selected_indices.clear();
+                m_curve_selection.reset();
             }
             else if(e.is_left())
             {
                 // only store last click
                 m_ui_state->last_click = e.position();
+
+                // a point or handle of a selected path, drawn only with the ui
+                m_ui_state->curve_click = false;
+                if(!m_settings.draw_ui) { return; }
+
+                constexpr float pick_radius = 8.f;
+                float min_dist = pick_radius;
+                const glm::vec2 click = e.position();
+
+                for(const auto &obj: m_selected_objects)
+                {
+                    const auto *path_cmp = obj->get_component_ptr<vierkant::path_component_t>();
+                    if(!path_cmp) { continue; }
+
+                    const auto markers = vierkant::gui::curve_markers(path_cmp->curve, obj->global_transform(),
+                                                                      *m_render_camera, glm::vec2(m_window->size()));
+                    if(const auto hit = vierkant::gui::pick_curve_marker(markers, click, min_dist))
+                    {
+                        min_dist = glm::length(hit->position - click);
+                        m_curve_selection = vierkant::gui::curve_selection_t{obj, hit->index, hit->part};
+                        m_ui_state->curve_click = true;
+                    }
+                }
             }
         }
     };
@@ -766,6 +879,14 @@ void VierkantEd::create_ui()
             {
                 // clear selection area
                 m_selection_area.reset();
+
+                // a click on a point selects that point only
+                if(m_ui_state->curve_click)
+                {
+                    m_ui_state->curve_click = false;
+                    return;
+                }
+                m_curve_selection.reset();
 
                 auto current_click = glm::clamp(e.position(), glm::ivec2(0), m_window->size() - 1);
                 glm::vec2 tl = {std::min<int>(current_click.x, m_ui_state->last_click.x),
@@ -822,7 +943,7 @@ void VierkantEd::create_ui()
     simple_mouse.mouse_drag = [this](const vierkant::MouseEvent &e) {
         if(!m_settings.draw_ui || !(m_gui_context.capture_flags() & vierkant::gui::Context::WantCaptureMouse))
         {
-            if(e.is_left())
+            if(e.is_left() && !m_ui_state->curve_click)
             {
                 glm::ivec2 tl = {std::min<int>(e.get_x(), m_ui_state->last_click.x),
                                  std::min<int>(e.get_y(), m_ui_state->last_click.y)};

@@ -131,7 +131,92 @@ void mark_dirty(const vierkant::Object3DPtr &object, uint32_t flags)
     }
 }
 
-void draw_object_ui(const vierkant::ScenePtr &scene, const vierkant::Object3DPtr &object);
+std::vector<vierkant::Object3D *> object_ref_candidates(vierkant::Object3D &root, const object_filter_fn_t &filter)
+{
+    std::vector<vierkant::Object3D *> ret;
+
+    // 'in_instance': below a sub-scene instance, which is saved as a reference only
+    auto visit = [&](auto &self, vierkant::Object3D &obj, bool in_instance) -> void {
+        if(obj.layers & vierkant::LAYER_EDITOR) { return; }
+        const auto *subscene_cmp = obj.get_component_ptr<vierkant::subscene_component_t>();
+        in_instance |= &obj != &root && subscene_cmp && subscene_cmp->scene_id;
+
+        // bones are created again on load, objects below them are saved
+        const bool saved = !in_instance && !obj.has_component<vierkant::bone_component_t>();
+
+        if(&obj != &root && (saved || obj.has_component<vierkant::id_component_t>()) && (!filter || filter(obj)))
+        {
+            ret.push_back(&obj);
+        }
+        for(const auto &child: obj.children) { self(self, *child, in_instance); }
+    };
+    visit(visit, root, false);
+    return ret;
+}
+
+bool draw_object_ref_combo(const vierkant::ScenePtr &scene, const char *label, vierkant::ObjectId &id,
+                           const object_filter_fn_t &filter)
+{
+    bool changed = false;
+    const auto *current = id ? scene->object_by_id(id) : nullptr;
+    const std::string preview = current ? asset_label(current->name, id)
+                                : id    ? asset_label("<missing>", id)
+                                        : "<none>";
+
+    if(ImGui::BeginCombo(label, preview.c_str()))
+    {
+        static ImGuiTextFilter text_filter;
+
+        if(ImGui::IsWindowAppearing())
+        {
+            text_filter.Clear();
+            ImGui::SetKeyboardFocusHere();
+        }
+        text_filter.Draw("##filter");
+
+        if(ImGui::Selectable("<none>", !id) && id)
+        {
+            id = vierkant::ObjectId::nil();
+            changed = true;
+        }
+
+        // objects without an object-id get one when picked
+        std::vector<std::pair<vierkant::Object3D *, std::string>> items;
+        for(auto *obj: object_ref_candidates(*scene->root(), filter))
+        {
+            const auto *id_cmp = obj->get_component_ptr<vierkant::id_component_t>();
+            auto item_label = id_cmp ? asset_label(obj->name, id_cmp->id) : obj->name.empty() ? "<unnamed>" : obj->name;
+            if(text_filter.PassFilter(item_label.c_str())) { items.emplace_back(obj, std::move(item_label)); }
+        }
+        std::ranges::sort(items, {}, &std::pair<vierkant::Object3D *, std::string>::second);
+
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(items.size()));
+
+        while(clipper.Step())
+        {
+            for(int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+            {
+                auto &[obj, item_label] = items[i];
+                const auto *id_cmp = obj->get_component_ptr<vierkant::id_component_t>();
+                const bool selected = id_cmp && id_cmp->id == id;
+
+                ImGui::PushID(i);
+                if(ImGui::Selectable(item_label.c_str(), selected) && !selected)
+                {
+                    id = id_cmp ? id_cmp->id : obj->add_component<vierkant::id_component_t>().id;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+void draw_object_ui(const vierkant::ScenePtr &scene, const vierkant::Object3DPtr &object, vierkant::Object3DPtr &camera,
+                    std::optional<curve_selection_t> *curve_selection);
 
 void draw_selection_ui(const vierkant::ScenePtr &scene, const std::set<vierkant::Object3DPtr> &selection);
 
@@ -768,7 +853,8 @@ vierkant::Object3DPtr draw_scenegraph_ui_helper(const vierkant::Object3DPtr &obj
     return ret;
 }
 
-void draw_scene_ui(const ScenePtr &scene, Object3DPtr &camera, std::set<vierkant::Object3DPtr> *selection)
+void draw_scene_ui(const ScenePtr &scene, Object3DPtr &camera, std::set<vierkant::Object3DPtr> *selection,
+                   std::optional<curve_selection_t> *curve_selection)
 {
     // multiplier for environment light
     ImGui::SliderFloat("environment", &scene->environment_factor, 0.f, 5.f);
@@ -783,6 +869,17 @@ void draw_scene_ui(const ScenePtr &scene, Object3DPtr &camera, std::set<vierkant
                 auto new_obj = scene->create_object();
                 new_obj->name = spdlog::fmt_lib::format("blank_{}", new_obj->id() % 1000);
                 scene->add_object(new_obj);
+            }
+
+            // a path of two points, for objects to follow
+            if(ImGui::Button("path"))
+            {
+                auto path_obj = scene->create_object();
+                path_obj->name = spdlog::fmt_lib::format("path_{}", path_obj->id() % 1000);
+                path_obj->set_transform({});
+                path_obj->add_component<vierkant::path_component_t>().curve.points = {
+                        {.position = {0.f, 0.f, 0.f}}, {.position = {0.f, 0.f, -5.f}}};
+                scene->add_object(path_obj);
             }
 
             ImGui::BeginDisabled(!scene->asset_provider()->has_mesh_factory());
@@ -859,7 +956,7 @@ void draw_scene_ui(const ScenePtr &scene, Object3DPtr &camera, std::set<vierkant
         ImGui::Separator();
         if(selection)
         {
-            if(selection->size() == 1) { draw_object_ui(scene, *selection->begin()); }
+            if(selection->size() == 1) { draw_object_ui(scene, *selection->begin(), camera, curve_selection); }
             else if(selection->size() > 1) { draw_selection_ui(scene, *selection); }
         }
 
@@ -1677,6 +1774,113 @@ void draw_selection_ui(const vierkant::ScenePtr &scene, const std::set<vierkant:
     draw_material_assign_ui(scene, collect_mesh_objects(selection));
 }
 
+//! a new point at 'index': the middle of the segment it splits, or one step on from the last point
+static vierkant::curve_point_t new_curve_point(const vierkant::curve_t &curve, size_t index)
+{
+    const auto &points = curve.points;
+    const bool splits_segment = points.size() >= 2 && (index < points.size() || curve.closed);
+    if(splits_segment)
+    {
+        const auto s = vierkant::bake_curve(curve).segments[index - 1];
+        return {.position = (s[0] + 3.f * s[1] + 3.f * s[2] + s[3]) / 8.f};
+    }
+    if(points.size() >= 2) { return {.position = 2.f * points.back().position - points[points.size() - 2].position}; }
+    if(points.size() == 1) { return {.position = points.back().position + glm::vec3(1.f, 0.f, 0.f)}; }
+    return {};
+}
+
+//! points and handles of a curve. 'camera' and 'curve_selection' are optional
+static void draw_curve_ui(const vierkant::Object3DPtr &object, vierkant::curve_t &curve,
+                          const vierkant::Object3DPtr &camera, std::optional<curve_selection_t> *curve_selection)
+{
+    auto &points = curve.points;
+    std::optional<size_t> insert_at, remove_at;
+
+    // world-space position for a new point
+    std::optional<glm::vec3> insert_position;
+
+    // the selected point of this curve
+    std::optional<size_t> selected_index;
+    if(curve_selection && *curve_selection && (*curve_selection)->object == object)
+    {
+        selected_index = (*curve_selection)->index;
+    }
+
+    ImGui::Checkbox("closed", &curve.closed);
+
+    if(ImGui::TreeNodeEx(&curve, ImGuiTreeNodeFlags_DefaultOpen, "points: %d", static_cast<int>(points.size())))
+    {
+        // auto-handles are shown as they are resolved
+        const auto handles = vierkant::curve_handles(curve);
+
+        for(size_t i = 0; i < points.size(); ++i)
+        {
+            auto &p = points[i];
+            ImGui::PushID(static_cast<int>(i));
+
+            const bool is_open = ImGui::TreeNodeEx("##point", selected_index == i ? ImGuiTreeNodeFlags_Selected : 0,
+                                                   "point %d", static_cast<int>(i));
+            if(ImGui::IsItemClicked() && curve_selection)
+            {
+                *curve_selection = curve_selection_t{object, i, CurvePart::Point};
+            }
+
+            if(is_open)
+            {
+                ImGui::InputFloat3("position", glm::value_ptr(p.position));
+
+                // keep the shape: a free point starts with the handles it had
+                if(bool auto_handles = p.auto_handles; ImGui::Checkbox("auto handles", &auto_handles))
+                {
+                    if(!auto_handles) { std::tie(p.in_handle, p.out_handle) = handles[i]; }
+                    p.auto_handles = auto_handles;
+                }
+
+                auto [in_handle, out_handle] = p.auto_handles ? handles[i] : std::pair(p.in_handle, p.out_handle);
+                ImGui::BeginDisabled(p.auto_handles);
+                if(ImGui::InputFloat3("in handle", glm::value_ptr(in_handle))) { p.in_handle = in_handle; }
+                if(ImGui::InputFloat3("out handle", glm::value_ptr(out_handle))) { p.out_handle = out_handle; }
+                ImGui::EndDisabled();
+
+                if(ImGui::Button("insert after")) { insert_at = i + 1; }
+                ImGui::SameLine();
+                if(ImGui::Button("remove")) { remove_at = i; }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if(ImGui::Button("add point")) { insert_at = points.size(); }
+
+        // after the selected point, or at the end
+        if(camera)
+        {
+            ImGui::SameLine();
+            if(ImGui::Button("add point at view"))
+            {
+                insert_at = selected_index ? *selected_index + 1 : points.size();
+                insert_position = camera->global_transform().translation;
+            }
+        }
+        ImGui::TreePop();
+    }
+
+    // indices move, the selection of this curve is gone
+    if(remove_at)
+    {
+        points.erase(points.begin() + static_cast<ptrdiff_t>(*remove_at));
+        if(selected_index) { curve_selection->reset(); }
+    }
+    else if(insert_at)
+    {
+        points.insert(points.begin() + static_cast<ptrdiff_t>(*insert_at), new_curve_point(curve, *insert_at));
+        if(insert_position)
+        {
+            set_curve_part_position(curve, object->global_transform(), *insert_at, CurvePart::Point, *insert_position);
+        }
+        if(curve_selection) { *curve_selection = curve_selection_t{object, *insert_at, CurvePart::Point}; }
+    }
+}
+
 //! checked checkbox for a present component, returns false once unchecked
 static bool keep_component(const char *label)
 {
@@ -1703,7 +1907,8 @@ static void draw_extra_component_ui(Object3D &object)
     }
 }
 
-void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
+void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, vierkant::Object3DPtr &camera,
+                    std::optional<curve_selection_t> *curve_selection)
 {
     constexpr char window_name[] = "object";
     scoped_child_window_t child_window(window_name);
@@ -1917,6 +2122,93 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
         }
     }
 
+    // references to the object itself make no sense
+    auto not_self = [&object](const Object3D &obj) { return &obj != object.get(); };
+
+    // look-at-component: turns the object towards a target
+    if(auto *look_at_cmp = object->get_component_ptr<vierkant::look_at_component_t>())
+    {
+        if(!keep_component("look_at")) { object->remove_component<vierkant::look_at_component_t>(); }
+        else
+        {
+            ImGui::PushID("look_at");
+            draw_object_ref_combo(scene, "target", look_at_cmp->target, not_self);
+            ImGui::InputFloat3("point", glm::value_ptr(look_at_cmp->point));
+            ImGui::InputFloat3("up", glm::value_ptr(look_at_cmp->up));
+            ImGui::Checkbox("auto focus", &look_at_cmp->auto_focus);
+            ImGui::PopID();
+        }
+    }
+
+    // path-component: a curve in the object's space
+    if(auto *path_cmp = object->get_component_ptr<vierkant::path_component_t>())
+    {
+        if(!keep_component("path")) { object->remove_component<vierkant::path_component_t>(); }
+        else
+        {
+            ImGui::PushID("path");
+            draw_curve_ui(object, path_cmp->curve, camera, curve_selection);
+            ImGui::PopID();
+        }
+    }
+
+    // follow-path-component: moves the object along a path
+    if(auto *follow_cmp = object->get_component_ptr<vierkant::follow_path_component_t>())
+    {
+        if(!keep_component("follow_path")) { object->remove_component<vierkant::follow_path_component_t>(); }
+        else
+        {
+            ImGui::PushID("follow_path");
+            draw_object_ref_combo(scene, "path", follow_cmp->path, [&not_self](const Object3D &obj) {
+                return not_self(obj) && obj.has_component<vierkant::path_component_t>();
+            });
+            if(ImGui::InputFloat("duration (s)", &follow_cmp->duration))
+            {
+                follow_cmp->duration = std::max(follow_cmp->duration, 0.f);
+            }
+            if(ImGui::InputFloat("ease in (s)", &follow_cmp->ease_in))
+            {
+                follow_cmp->ease_in = std::max(follow_cmp->ease_in, 0.f);
+            }
+            if(ImGui::InputFloat("ease out (s)", &follow_cmp->ease_out))
+            {
+                follow_cmp->ease_out = std::max(follow_cmp->ease_out, 0.f);
+            }
+            ImGui::Checkbox("loop", &follow_cmp->loop);
+            ImGui::SameLine();
+            ImGui::Checkbox("orient", &follow_cmp->orient);
+
+            // playback. at the end of a path without loop, play starts again
+            if(ImGui::Button(follow_cmp->playing ? "pause" : "play"))
+            {
+                follow_cmp->playing = !follow_cmp->playing;
+                auto &t = follow_cmp->current_time;
+                const bool backwards = scene->animation_speed < 0.0;
+                if(follow_cmp->playing && !follow_cmp->loop)
+                {
+                    if(!backwards && t >= follow_cmp->duration) { t = 0.f; }
+                    if(backwards && t <= 0.f) { t = follow_cmp->duration; }
+                }
+            }
+            if(scene->animation_speed == 0.0)
+            {
+                ImGui::SameLine();
+                ImGui::TextColored(gray, "scene paused");
+            }
+
+            // scrub: the follower moves also while not playing
+            ImGui::SliderFloat("time (s)", &follow_cmp->current_time, 0.f, follow_cmp->duration, "%.2f");
+
+            if(object->has_component<vierkant::camera_component_t>())
+            {
+                ImGui::BeginDisabled(object == camera);
+                if(ImGui::Button("view through")) { camera = object; }
+                ImGui::EndDisabled();
+            }
+            ImGui::PopID();
+        }
+    }
+
     // physics-component: removal is deferred, the PhysicsScene releases the body first
     bool has_physics = component_exists<vierkant::physics_component_t>(*object);
     if(has_physics && !keep_component("physics"))
@@ -1932,8 +2224,13 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
         ImGui::SameLine();
         if(ImGui::TreeNodeEx(&phys_cmp, ImGuiTreeNodeFlags_DefaultOpen, "mass: %.2f", phys_cmp.mass))
         {
-            strcpy(text_buf, phys_cmp.body_id.str().c_str());
-            ImGui::InputText("body-id", text_buf, sizeof(text_buf), ImGuiInputTextFlags_ReadOnly);
+            // constraints reference bodies by object-id
+            if(const auto *id_cmp = object->get_component_ptr<vierkant::id_component_t>())
+            {
+                strcpy(text_buf, id_cmp->id.str().c_str());
+                ImGui::InputText("object-id", text_buf, sizeof(text_buf), ImGuiInputTextFlags_ReadOnly);
+            }
+            else if(ImGui::Button("assign object-id")) { object->add_component<vierkant::id_component_t>(); }
 
             bool change = false;
 
@@ -2103,7 +2400,8 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                         constraint_cmp ? constraint_cmp : &object->add_component<vierkant::constraint_component_t>();
                 assert(constraint_cmp);
                 auto &new_constraint = constraint_cmp->body_constraints.emplace_back();
-                new_constraint.body_id1 = phys_cmp.body_id;
+                const auto *id_cmp = object->get_component_ptr<vierkant::id_component_t>();
+                new_constraint.body_id1 = id_cmp ? id_cmp->id : object->add_component<vierkant::id_component_t>().id;
             }
 
             if(constraint_cmp)
@@ -2113,8 +2411,8 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                 {
                     auto &body_constraint = *body_constraint_it;
 
-                    const char *constraint_items[] = {"None",  "Point", "Distance", "Slider",
-                                                      "Hinge", "Gear",  "Cone",     "SwingTwist"};
+                    const char *constraint_items[] = {"None", "Point", "Distance",   "Slider", "Hinge",
+                                                      "Gear", "Cone",  "SwingTwist", "Path"};
                     int constraint_index = 0;
 
                     std::visit(
@@ -2127,6 +2425,7 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                                 if constexpr(std::is_same_v<T, constraint::gear_t>) { constraint_index = 5; }
                                 if constexpr(std::is_same_v<T, constraint::cone_t>) { constraint_index = 6; }
                                 if constexpr(std::is_same_v<T, constraint::swing_twist_t>) { constraint_index = 7; }
+                                if constexpr(std::is_same_v<T, constraint::path_t>) { constraint_index = 8; }
                             },
                             body_constraint.constraint);
 
@@ -2141,13 +2440,13 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                             continue;
                         }
 
-                        // copy 2nd body-UUID into buf
-                        strcpy(text_buf, body_constraint.body_id2.str().c_str());
-
-                        if(ImGui::InputText("body_id2", text_buf, sizeof(text_buf)))
+                        // the 2nd body, by object-id. "<none>" is the world. a path-constraint does not use it
+                        if(!std::holds_alternative<constraint::path_t>(body_constraint.constraint))
                         {
-                            body_constraint.body_id2 = vierkant::BodyId::from_string(text_buf);
-                            change = true;
+                            change |= draw_object_ref_combo(
+                                    scene, "body_id2", body_constraint.body_id2, [&not_self](const Object3D &obj) {
+                                        return not_self(obj) && component_exists<vierkant::physics_component_t>(obj);
+                                    });
                         }
 
                         auto draw_contraint_space = [](constraint::ConstraintSpace &space) {
@@ -2237,13 +2536,14 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                                 case 5: body_constraint.constraint = constraint::gear_t{}; break;
                                 case 6: body_constraint.constraint = constraint::cone_t{}; break;
                                 case 7: body_constraint.constraint = constraint::swing_twist_t{}; break;
+                                case 8: body_constraint.constraint = constraint::path_t{}; break;
                                 default: break;
                             }
                             change = true;
                         }
 
                         std::visit(
-                                [&change, draw_spring_settings, draw_motor_state,
+                                [&change, &scene, &not_self, draw_spring_settings, draw_motor_state,
                                  draw_contraint_space](auto &&constraint) mutable {
                                     using T = std::decay_t<decltype(constraint)>;
                                     if constexpr(std::is_same_v<T, ConstraintId>) { return; }
@@ -2357,6 +2657,36 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                                                 constraint.twist_motor, "twist_motor",
                                                 glm::vec2(constraint.twist_min_angle, constraint.twist_max_angle));
                                     }
+
+                                    if constexpr(std::is_same_v<T, constraint::path_t>)
+                                    {
+                                        // sharp corners are not supported: jolt treats the path as smooth
+                                        change |= draw_object_ref_combo(
+                                                scene, "path", constraint.path, [&not_self](const Object3D &obj) {
+                                                    return not_self(obj) &&
+                                                           obj.has_component<vierkant::path_component_t>();
+                                                });
+
+                                        // the point of the body that rides on the path
+                                        change |= ImGui::InputFloat3("point", glm::value_ptr(constraint.point));
+
+                                        const char *rotation_items[] = {"Free",
+                                                                        "ConstrainAroundTangent",
+                                                                        "ConstrainAroundNormal",
+                                                                        "ConstrainAroundBinormal",
+                                                                        "ConstrainToPath",
+                                                                        "FullyConstrained"};
+                                        int rotation_index = static_cast<int>(constraint.rotation);
+                                        if(ImGui::Combo("rotation", &rotation_index, rotation_items,
+                                                        IM_ARRAYSIZE(rotation_items)))
+                                        {
+                                            constraint.rotation = static_cast<constraint::PathRotation>(rotation_index);
+                                            change = true;
+                                        }
+                                        change |=
+                                                ImGui::InputFloat("max_friction_force", &constraint.max_friction_force);
+                                        change |= draw_motor_state(constraint.motor);
+                                    }
                                 },
                                 body_constraint.constraint);
 
@@ -2381,6 +2711,116 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
     {
         draw_mesh_ui(scene, object, object->get_component<vierkant::mesh_component_t>());
     }
+}
+
+//! the projection of the transform-gizmo: y up, as ImGuizmo expects
+static glm::mat4 guizmo_projection(const vierkant::camera_component_t &cam_cmp, float aspect)
+{
+    if(cam_cmp.projection == vierkant::camera_component_t::ORTHO)
+    {
+        const auto &ortho_params = cam_cmp.ortho;
+        return glm::orthoRH(ortho_params.left, ortho_params.right, ortho_params.bottom, ortho_params.top,
+                            ortho_params.near_, ortho_params.far_);
+    }
+    const auto &perspective_params = cam_cmp.physical;
+    return glm::perspectiveRH(perspective_params.fovy(), aspect, perspective_params.clipping_distances.x,
+                              perspective_params.clipping_distances.y);
+}
+
+std::optional<glm::vec2> project_to_screen(const glm::vec3 &position, const vierkant::Object3D &camera,
+                                           const glm::vec2 &screen_size)
+{
+    const auto *cam_cmp = camera.get_component_ptr<vierkant::camera_component_t>();
+    if(!cam_cmp || screen_size.x <= 0.f || screen_size.y <= 0.f) { return {}; }
+
+    // only points in front of the camera
+    const glm::vec3 view_pos = camera::view_transform(&camera) * position;
+    if(view_pos.z >= 0.f) { return {}; }
+
+    const glm::vec4 clip = guizmo_projection(*cam_cmp, screen_size.x / screen_size.y) * glm::vec4(view_pos, 1.f);
+    const glm::vec2 ndc = glm::vec2(clip) / clip.w;
+    return glm::vec2(.5f * (ndc.x + 1.f), .5f * (1.f - ndc.y)) * screen_size;
+}
+
+std::vector<curve_marker_t> curve_markers(const vierkant::curve_t &curve, const vierkant::transform_t &transform,
+                                          const vierkant::Object3D &camera, const glm::vec2 &screen_size)
+{
+    std::vector<curve_marker_t> ret;
+    const auto &points = curve.points;
+    const auto handles = vierkant::curve_handles(curve);
+
+    for(size_t i = 0; i < points.size(); ++i)
+    {
+        const auto point_pos = project_to_screen(transform * points[i].position, camera, screen_size);
+        if(!point_pos) { continue; }
+        ret.push_back({i, CurvePart::Point, *point_pos});
+
+        // an open curve does not use the in-handle of its first and the out-handle of its last point
+        const bool has_in = curve.closed || i > 0, has_out = curve.closed || i + 1 < points.size();
+
+        for(const auto &[part, handle, used]: {std::tuple(CurvePart::InHandle, handles[i].first, has_in),
+                                               std::tuple(CurvePart::OutHandle, handles[i].second, has_out)})
+        {
+            if(!used) { continue; }
+            if(auto pos = project_to_screen(transform * (points[i].position + handle), camera, screen_size))
+            {
+                ret.push_back({i, part, *pos});
+            }
+        }
+    }
+    return ret;
+}
+
+std::optional<curve_marker_t> pick_curve_marker(const std::vector<curve_marker_t> &markers, const glm::vec2 &position,
+                                                float radius)
+{
+    std::optional<curve_marker_t> ret;
+    float min_dist = radius;
+
+    for(const auto &marker: markers)
+    {
+        if(const float dist = glm::length(marker.position - position); dist <= min_dist)
+        {
+            min_dist = dist;
+            ret = marker;
+        }
+    }
+    return ret;
+}
+
+glm::vec3 curve_part_position(const vierkant::curve_t &curve, const vierkant::transform_t &transform, size_t index,
+                              CurvePart part)
+{
+    const auto &point = curve.points[index];
+    if(part == CurvePart::Point) { return transform * point.position; }
+    const auto handles = vierkant::curve_handles(curve);
+    return transform * (point.position + (part == CurvePart::InHandle ? handles[index].first : handles[index].second));
+}
+
+void set_curve_part_position(vierkant::curve_t &curve, const vierkant::transform_t &transform, size_t index,
+                             CurvePart part, const glm::vec3 &position)
+{
+    auto &point = curve.points[index];
+    const glm::vec3 local = vierkant::inverse(transform) * position;
+
+    if(part == CurvePart::Point)
+    {
+        point.position = local;
+        return;
+    }
+
+    // keep the shape: a free point starts with the handles it had
+    if(point.auto_handles)
+    {
+        std::tie(point.in_handle, point.out_handle) = vierkant::curve_handles(curve)[index];
+        point.auto_handles = false;
+    }
+    auto &moved = part == CurvePart::InHandle ? point.in_handle : point.out_handle;
+    auto &other = part == CurvePart::InHandle ? point.out_handle : point.in_handle;
+    moved = local - point.position;
+
+    // aligned: no kink at the point
+    if(const float length = glm::length(moved); length > 1.e-6f) { other = -moved / length * glm::length(other); }
 }
 
 bool draw_transform_guizmo(vierkant::transform_t &transform, const vierkant::Object3DConstPtr &camera, GuizmoType type,
@@ -2410,24 +2850,9 @@ bool draw_transform_guizmo(vierkant::transform_t &transform, const vierkant::Obj
         const ImGuizmo::MODE mode = space == GuizmoSpace::WORLD ? ImGuizmo::WORLD : ImGuizmo::LOCAL;
         auto sz = ImGui::GetIO().DisplaySize;
         auto view = vierkant::mat4_cast(camera::view_transform(camera.get()));
-
-        if(is_ortho)
-        {
-            const auto &ortho_params = cam_cmp->ortho;
-            auto proj = glm::orthoRH(ortho_params.left, ortho_params.right, ortho_params.bottom, ortho_params.top,
-                                     ortho_params.near_, ortho_params.far_);
-            changed = ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj),
-                                           ImGuizmo::OPERATION(current_gizmo), mode, glm::value_ptr(m));
-        }
-        else
-        {
-            const auto &perspective_params = cam_cmp->physical;
-            auto proj =
-                    glm::perspectiveRH(perspective_params.fovy(), sz.x / sz.y, perspective_params.clipping_distances.x,
-                                       perspective_params.clipping_distances.y);
-            changed = ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj),
-                                           ImGuizmo::OPERATION(current_gizmo), mode, glm::value_ptr(m));
-        }
+        auto proj = guizmo_projection(*cam_cmp, sz.x / sz.y);
+        changed = ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), ImGuizmo::OPERATION(current_gizmo),
+                                       mode, glm::value_ptr(m));
         if(changed) { transform = vierkant::transform_cast(m); }
     }
     return changed;

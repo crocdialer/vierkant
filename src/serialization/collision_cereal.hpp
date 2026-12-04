@@ -102,7 +102,8 @@ void serialize(Archive &archive, vierkant::constraint::hinge_t &c)
             cereal::make_nvp("hinge_axis1", c.hinge_axis1), cereal::make_nvp("point2", c.point2),
             cereal::make_nvp("hinge_axis2", c.hinge_axis2), cereal::make_nvp("limits_min", c.limits_min),
             cereal::make_nvp("limits_spring_settings", c.limits_spring_settings),
-            cereal::make_nvp("max_friction_torque", c.max_friction_torque), cereal::make_nvp("motor", c.motor));
+            cereal::make_nvp("max_friction_torque", c.max_friction_torque), cereal::make_nvp("motor", c.motor),
+            cereal::make_optional_nvp("limits_max", c.limits_max, vierkant::constraint::hinge_t{}.limits_max));
 }
 
 template<class Archive>
@@ -134,6 +135,14 @@ void serialize(Archive &archive, vierkant::constraint::swing_twist_t &c)
             cereal::make_nvp("swing_motor", c.swing_motor), cereal::make_nvp("twist_motor", c.twist_motor));
 }
 
+template<class Archive>
+void serialize(Archive &archive, vierkant::constraint::path_t &c)
+{
+    archive(cereal::make_nvp("path", c.path), cereal::make_nvp("rotation", c.rotation),
+            cereal::make_nvp("max_friction_force", c.max_friction_force), cereal::make_nvp("motor", c.motor),
+            cereal::make_optional_nvp("point", c.point, glm::vec3(0.f)));
+}
+
 }// namespace vierkant::constraint
 
 namespace vierkant
@@ -153,10 +162,9 @@ void serialize(Archive &archive, vierkant::character_t &c)
 template<class Archive>
 void serialize(Archive &archive, vierkant::physics_component_t &c)
 {
-    archive(cereal::make_optional_nvp("body_id", c.body_id), cereal::make_nvp("shape", c.shape),
-            cereal::make_optional_nvp("shape_transform", c.shape_transform), cereal::make_nvp("mass", c.mass),
-            cereal::make_nvp("friction", c.friction), cereal::make_nvp("restitution", c.restitution),
-            cereal::make_nvp("linear_damping", c.linear_damping),
+    archive(cereal::make_nvp("shape", c.shape), cereal::make_optional_nvp("shape_transform", c.shape_transform),
+            cereal::make_nvp("mass", c.mass), cereal::make_nvp("friction", c.friction),
+            cereal::make_nvp("restitution", c.restitution), cereal::make_nvp("linear_damping", c.linear_damping),
             cereal::make_nvp("angular_damping", c.angular_damping),
             cereal::make_optional_nvp("linear_velocity", c.linear_velocity),
             cereal::make_optional_nvp("angular_velocity", c.angular_velocity),

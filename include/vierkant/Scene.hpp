@@ -12,6 +12,7 @@
 #include <vierkant/Image.hpp>
 #include <vierkant/Mesh.hpp>
 #include <vierkant/Object3D.hpp>
+#include <vierkant/follow_path.hpp>
 #include <vierkant/mesh_component.hpp>
 #include <vierkant/model/model_loading.hpp>
 #include <vierkant/punctual_light.hpp>
@@ -107,6 +108,9 @@ public:
      */
     [[nodiscard]] Object3D *object_by_id(uint32_t object_id) const;
 
+    //! finds an object by its persistent id, see id_component_t. nullptr if nothing was found
+    [[nodiscard]] Object3D *object_by_id(const vierkant::ObjectId &object_id) const;
+
     [[nodiscard]] std::vector<Object3D *> objects_by_name(const std::string_view &name) const;
 
     [[nodiscard]] Object3D *any_object_by_name(const std::string_view &name) const;
@@ -192,6 +196,12 @@ protected:
 private:
     //! spawn clones for an emitter-object, see emitter_component_t
     void spawn(vierkant::Object3D &emitter, double animation_delta);
+
+    //! turn an object towards its target, see look_at_component_t
+    void look_at(vierkant::Object3D &obj) const;
+
+    //! advance an object along its path, see follow_path_component_t
+    void follow_path(vierkant::Object3D &obj, double animation_delta) const;
 
     static constexpr char s_scene_root_name[] = "scene root";
 
