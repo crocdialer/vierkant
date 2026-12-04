@@ -2667,6 +2667,9 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
                                                            obj.has_component<vierkant::path_component_t>();
                                                 });
 
+                                        // the point of the body that rides on the path
+                                        change |= ImGui::InputFloat3("point", glm::value_ptr(constraint.point));
+
                                         const char *rotation_items[] = {"Free",
                                                                         "ConstrainAroundTangent",
                                                                         "ConstrainAroundNormal",

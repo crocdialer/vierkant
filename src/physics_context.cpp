@@ -1627,10 +1627,14 @@ vierkant::ConstraintId PhysicsContext::create_constraint(const constraint::const
                                               : body_interface.GetWorldTransform(body2).InversedRotationTranslation() *
                                                         path_to_world;
 
-                    // the body attaches at the closest point to its center of mass, and keeps its offset to it
-                    const JPH::Vec3 center = body_interface.GetCenterOfMassPosition(body1);
+                    // the body moves onto the path with its point: to the closest point of the path
+                    const JPH::Vec3 point = body_interface.GetCenterOfMassTransform(body1) * type_cast(c.point);
                     const float fraction = vierkant::closest_distance(
-                            baked, type_cast(path_to_world.InversedRotationTranslation() * center));
+                            baked, type_cast(path_to_world.InversedRotationTranslation() * point));
+                    const JPH::Vec3 on_path =
+                            path_to_world * type_cast(vierkant::sample_curve(baked, fraction).position);
+                    body_interface.SetPosition(body1, body_interface.GetPosition(body1) + on_path - point,
+                                               JPH::EActivation::Activate);
 
                     JPH::PathConstraintSettings settings;
                     settings.mPath = new vierkant::CurvePath(std::move(baked));

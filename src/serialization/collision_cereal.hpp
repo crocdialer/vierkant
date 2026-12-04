@@ -139,7 +139,8 @@ template<class Archive>
 void serialize(Archive &archive, vierkant::constraint::path_t &c)
 {
     archive(cereal::make_nvp("path", c.path), cereal::make_nvp("rotation", c.rotation),
-            cereal::make_nvp("max_friction_force", c.max_friction_force), cereal::make_nvp("motor", c.motor));
+            cereal::make_nvp("max_friction_force", c.max_friction_force), cereal::make_nvp("motor", c.motor),
+            cereal::make_optional_nvp("point", c.point, glm::vec3(0.f)));
 }
 
 }// namespace vierkant::constraint

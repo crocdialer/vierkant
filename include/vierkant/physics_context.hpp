@@ -321,6 +321,10 @@ struct path_t
     //! object with a path_component_t
     vierkant::ObjectId path = vierkant::ObjectId::nil();
 
+    //! point of the body that rides on the path, relative to its center of mass, in body space.
+    //! the body moves onto the path with this point when the constraint is made
+    glm::vec3 point{0.f};
+
     PathRotation rotation = PathRotation::Free;
 
     //! maximum friction force along the path (N), when not driven by a motor

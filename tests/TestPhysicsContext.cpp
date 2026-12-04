@@ -1126,6 +1126,9 @@ struct path_run_t
     //! a constraint was made
     bool constrained = false;
 
+    //! center of the sphere at the end
+    glm::vec3 center = {};
+
     //! rotation of the body at the end, and the frame of the path there and at the start
     glm::quat rotation = {};
     glm::quat frame_end = {}, frame_start = {};
@@ -1138,9 +1141,10 @@ glm::quat curve_frame(const vierkant::baked_curve_t &baked, float distance)
     return glm::quat_cast(glm::mat3(s.tangent, glm::cross(s.normal, s.tangent), s.normal));
 }
 
-//! a sphere with a path-constraint starts at start along the path. the path-object is turned and scaled
+//! a sphere with a path-constraint starts at 'start' along the path, plus an offset.
+//! the path-object is turned and scaled. off_path and along are measured at the point of the constraint
 path_run_t run_on_path(const std::vector<glm::vec3> &points, constraint::path_t path_constraint, bool path_body,
-                       uint32_t seconds, float start = 0.f)
+                       uint32_t seconds, float start = 0.f, const glm::vec3 &offset = {})
 {
     std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
     auto scene = vierkant::PhysicsScene::create(object_store);
@@ -1165,7 +1169,7 @@ path_run_t run_on_path(const std::vector<glm::vec3> &points, constraint::path_t 
     }
 
     auto sphere = object_store->create_object();
-    sphere->set_transform({.translation = vierkant::sample_curve(baked, start).position});
+    sphere->set_transform({.translation = vierkant::sample_curve(baked, start).position + offset});
     sphere->add_component<vierkant::physics_component_t>(
             {.shape = collision::sphere_t{.radius = .2f}, .mass = 1.f, .linear_damping = 0.f});
     const auto sphere_id = sphere->add_component<vierkant::id_component_t>().id;
@@ -1190,10 +1194,12 @@ path_run_t run_on_path(const std::vector<glm::vec3> &points, constraint::path_t 
         ret.speeds.push_back(glm::length(scene->physics_context().body_interface().velocity(sphere->id())));
     }
 
-    const glm::vec3 position = sphere->global_transform().translation;
+    const auto &transform = sphere->global_transform();
+    ret.center = transform.translation;
+    const glm::vec3 position = transform.translation + transform.rotation * path_constraint.point;
     ret.along = vierkant::closest_distance(baked, position);
     ret.off_path = glm::length(vierkant::sample_curve(baked, ret.along).position - position);
-    ret.rotation = sphere->global_transform().rotation;
+    ret.rotation = transform.rotation;
 
     // build the constraints again, to see if one is made
     ret.constrained = scene->physics_context().add_constraints(
@@ -1282,6 +1288,7 @@ TEST(PhysicsContext, path_constraint_rotation)
 TEST(PhysicsContext, path_constraint_serialization)
 {
     constraint::path_t path_constraint = {.path = vierkant::ObjectId::random(),
+                                          .point = {1.f, 2.f, 3.f},
                                           .rotation = constraint::PathRotation::ConstrainToPath,
                                           .max_friction_force = 3.f};
     path_constraint.motor.state = constraint::MotorState::Position;
@@ -1303,6 +1310,23 @@ TEST(PhysicsContext, path_constraint_serialization)
     ASSERT_EQ(loaded.body_constraints.size(), 1);
     EXPECT_EQ(loaded.body_constraints[0].constraint, cmp.body_constraints[0].constraint);
     EXPECT_EQ(loaded.body_constraints[0].body_id1, cmp.body_constraints[0].body_id1);
+
+    // a file written without the point loads with zero
+    CEREAL_RAPIDJSON_NAMESPACE::Document doc;
+    doc.Parse(ss.str().c_str());
+    auto &path_json = doc["cmp"]["body_constraints"][0]["constraint"]["data"];
+    ASSERT_TRUE(path_json.RemoveMember("point"));
+    CEREAL_RAPIDJSON_NAMESPACE::StringBuffer buffer;
+    CEREAL_RAPIDJSON_NAMESPACE::Writer<CEREAL_RAPIDJSON_NAMESPACE::StringBuffer> writer(buffer);
+    doc.Accept(writer);
+
+    std::stringstream old_ss(buffer.GetString());
+    vierkant::constraint_component_t old_loaded = {};
+    {
+        cereal::JSONInputArchive archive(old_ss);
+        archive(cereal::make_nvp("cmp", old_loaded));
+    }
+    EXPECT_EQ(std::get<constraint::path_t>(old_loaded.body_constraints[0].constraint).point, glm::vec3(0.f));
 }
 
 TEST(PhysicsContext, hinge_limits_serialization)
@@ -1484,4 +1508,22 @@ TEST(PhysicsContext, path_constraint_moving_path)
     std::tie(rebuild, off_path) = move_path(false);
     EXPECT_TRUE(rebuild);
     EXPECT_LT(off_path, .02f);
+}
+
+TEST(PhysicsContext, path_constraint_snap)
+{
+    const std::vector<glm::vec3> points = {{0.f, 0.f, 0.f}, {2.f, 0.f, -1.f}, {4.f, 0.f, 1.f}, {6.f, 0.f, 0.f}};
+
+    // a sphere placed off the path moves onto it, and does not hang from it
+    const auto run = run_on_path(points, {}, false, 1, 2.f, {0.f, -1.f, .5f});
+    EXPECT_TRUE(run.constrained);
+    EXPECT_LT(run.off_path, .02f);
+
+    // a point below the center rides on the path. the frame keeps the sphere above it
+    constraint::path_t path_constraint = {.point = {0.f, -.5f, 0.f},
+                                          .rotation = constraint::PathRotation::ConstrainToPath};
+    const auto above = run_on_path(points, path_constraint, false, 1, 2.f, {0.f, 1.f, 0.f});
+    EXPECT_LT(above.off_path, .02f);
+    const glm::vec3 point = above.center + above.rotation * path_constraint.point;
+    EXPECT_NEAR(above.center.y - point.y, .5f, .02f);
 }
