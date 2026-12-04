@@ -161,6 +161,36 @@ glm::mat3 local_frame(const glm::vec3 &direction)
     return {tangentX, tangentY, direction};
 }
 
+//! curve of a path-object for jolt. jolt-bodies have no scale, so the scale goes into the curve.
+//! auto-handles are resolved first, they change under non-uniform scale
+vierkant::baked_curve_t bake_path(const vierkant::PhysicsContext::path_object_t &path_object)
+{
+    const auto &[curve, transform] = path_object;
+    vierkant::curve_t scaled = curve;
+    const auto handles = vierkant::curve_handles(curve);
+    for(size_t i = 0; i < scaled.points.size(); ++i)
+    {
+        auto &p = scaled.points[i];
+        p.position *= transform.scale;
+        p.in_handle = handles[i].first * transform.scale;
+        p.out_handle = handles[i].second * transform.scale;
+        p.auto_handles = false;
+    }
+    return vierkant::bake_curve(scaled);
+}
+
+//! world-pose of a path-object, without scale
+JPH::Mat44 path_pose(const vierkant::transform_t &transform)
+{ return JPH::Mat44::sRotationTranslation(type_cast(transform.rotation), type_cast(transform.translation)); }
+
+//! frame of a path at a fraction, as jolt builds it: tangent, binormal, normal, point
+JPH::Mat44 path_frame(const JPH::PathConstraintPath &path, float fraction)
+{
+    JPH::Vec3 point, tangent, normal, binormal;
+    path.GetPointOnPath(fraction, point, tangent, normal, binormal);
+    return {JPH::Vec4(tangent, 0.f), JPH::Vec4(binormal, 0.f), JPH::Vec4(normal, 0.f), JPH::Vec4(point, 1.f)};
+}
+
 // Callback for asserts, connect this to your own assert handler if you have one
 [[maybe_unused]] bool AssertFailedImpl(const char *inExpression, const char *inMessage, const char *inFile,
                                        uint32_t inLine)
@@ -756,6 +786,29 @@ public:
     std::unordered_map<uint32_t, std::unordered_set<uint32_t>> constraint_dependencies;
     std::unordered_set<uint32_t> dirty_contraint_objects;
 
+    //! a path-constraint and the path it was built from
+    struct path_record_t
+    {
+        //! object with the constraint-component
+        uint32_t owner = 0;
+        uint32_t path_object = 0;
+
+        //! the path-object has no body
+        bool fixed_to_world = true;
+        vierkant::PhysicsContext::path_object_t source;
+
+        //! another curve or scale, or another pose of a path fixed to the world.
+        //! a path on a body needs no rebuild when it moves, jolt carries it
+        [[nodiscard]] bool changed(const std::optional<vierkant::PhysicsContext::path_object_t> &current) const
+        {
+            if(!current) { return true; }
+            const auto &a = source.transform, &b = current->transform;
+            if(source.curve != current->curve || a.scale != b.scale) { return true; }
+            return fixed_to_world && (a.translation != b.translation || a.rotation != b.rotation);
+        }
+    };
+    std::unordered_map<vierkant::ConstraintId, path_record_t> path_constraints;
+
     //! lookup of body-ids
     std::unordered_map<uint32_t, JPH::BodyID> body_id_map;
 
@@ -1150,6 +1203,8 @@ PhysicsContext::debug_draw_result_t PhysicsContext::debug_render() const
 bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constraint_component_t &constraint_cmp,
                                      const resolve_fn_t &resolve)
 {
+    carry_path_bodies(objectId);
+
     // search existing constraints
     remove_constraints(objectId);
 
@@ -1169,7 +1224,9 @@ bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constrai
         if(const auto *path = std::get_if<constraint::path_t>(&constraint.constraint))
         {
             obj_id2 = path->path ? resolve(path->path).value_or(0) : 0;
-            if(!obj_id1 || !obj_id2) { continue; }
+
+            // a path on the sliding object itself would constrain a body to itself
+            if(!obj_id1 || !obj_id2 || obj_id1 == obj_id2) { continue; }
         }
 
         if(obj_id1 || obj_id2)
@@ -1183,6 +1240,12 @@ bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constrai
 
                 if(obj_id1) { m_engine->jolt.constraint_id_map[obj_id1].insert(constraint_id); }
                 if(obj_id2) { m_engine->jolt.constraint_dependencies[obj_id2].insert(obj_id1); }
+
+                if(std::holds_alternative<constraint::path_t>(constraint.constraint))
+                {
+                    m_engine->jolt.path_constraints[constraint_id] = {
+                            objectId, obj_id2, !m_engine->jolt.body_id_map.contains(obj_id2), *path_provider(obj_id2)};
+                }
             }
         }
     }
@@ -1211,6 +1274,7 @@ void PhysicsContext::remove_constraints(uint32_t object_id)
             {
                 m_engine->jolt.physics_system.RemoveConstraint(constraint_it->second);
                 m_engine->jolt.constraints.erase(constraint_it);
+                m_engine->jolt.path_constraints.erase(constraint_id);
             }
         }
         m_engine->jolt.constraint_id_map.erase(constraint_id_it);
@@ -1537,7 +1601,7 @@ vierkant::ConstraintId PhysicsContext::create_constraint(const constraint::const
                     settings.mPoint1 = type_cast(c.point1);
                     settings.mTwistAxis1 = type_cast(correct_axis(c.twist_axis1));
                     settings.mPoint2 = type_cast(c.point2);
-                    settings.mTwistAxis2 = type_cast(correct_axis(c.twist_axis1));
+                    settings.mTwistAxis2 = type_cast(correct_axis(c.twist_axis2));
                     settings.mHalfConeAngle = c.half_cone_angle;
 
                     new_constraint =
@@ -1550,28 +1614,14 @@ vierkant::ConstraintId PhysicsContext::create_constraint(const constraint::const
                     // so the bodies swap: the body of the path-object, or the world, and then the sliding body
                     auto path_object = path_provider ? path_provider(objectId2) : std::nullopt;
                     if(!path_object || body1.IsInvalid()) { return ConstraintId::nil(); }
-                    const auto &[curve, transform] = *path_object;
-
-                    // jolt-bodies have no scale. resolve the auto-handles first, they change under non-uniform scale
-                    vierkant::curve_t scaled = curve;
-                    const auto handles = vierkant::curve_handles(curve);
-                    for(size_t i = 0; i < scaled.points.size(); ++i)
-                    {
-                        auto &p = scaled.points[i];
-                        p.position *= transform.scale;
-                        p.in_handle = handles[i].first * transform.scale;
-                        p.out_handle = handles[i].second * transform.scale;
-                        p.auto_handles = false;
-                    }
-                    auto baked = vierkant::bake_curve(scaled);
+                    auto baked = bake_path(*path_object);
 
                     // jolt needs a tangent
                     if(vierkant::curve_length(baked) <= 0.f) { return ConstraintId::nil(); }
 
                     // path relative to the body it is fixed to. the world is at the origin
                     auto &body_interface = m_engine->jolt.physics_system.GetBodyInterface();
-                    const JPH::Mat44 path_to_world = JPH::Mat44::sRotationTranslation(type_cast(transform.rotation),
-                                                                                      type_cast(transform.translation));
+                    const JPH::Mat44 path_to_world = path_pose(path_object->transform);
                     const JPH::Mat44 path_to_body =
                             body2.IsInvalid() ? path_to_world
                                               : body_interface.GetWorldTransform(body2).InversedRotationTranslation() *
@@ -1608,7 +1658,50 @@ vierkant::ConstraintId PhysicsContext::create_constraint(const constraint::const
 }
 
 std::unordered_set<uint32_t> PhysicsContext::dirty_contraint_objects()
-{ return std::move(m_engine->jolt.dirty_contraint_objects); }
+{
+    // path-constraints whose path has changed
+    std::unique_lock lock(m_engine->jolt.mutex);
+    for(const auto &[constraint_id, record]: m_engine->jolt.path_constraints)
+    {
+        if(record.changed(path_provider ? path_provider(record.path_object) : std::nullopt))
+        {
+            m_engine->jolt.dirty_contraint_objects.insert(record.owner);
+        }
+    }
+    return std::move(m_engine->jolt.dirty_contraint_objects);
+}
+
+void PhysicsContext::carry_path_bodies(uint32_t objectId)
+{
+    std::unique_lock lock(m_engine->jolt.mutex);
+    auto &body_interface = m_engine->jolt.physics_system.GetBodyInterface();
+
+    for(const auto &[constraint_id, record]: m_engine->jolt.path_constraints)
+    {
+        if(record.owner != objectId) { continue; }
+        auto current = path_provider ? path_provider(record.path_object) : std::nullopt;
+        if(!current || !record.changed(current)) { continue; }
+
+        const vierkant::CurvePath new_path(bake_path(*current));
+        if(new_path.GetPathMaxFraction() <= 0.f) { continue; }
+
+        // the body keeps its distance along the path, and its offset to the path-frame there
+        const auto *path_constraint =
+                static_cast<const JPH::PathConstraint *>(m_engine->jolt.constraints.at(constraint_id).GetPtr());
+        const float fraction = path_constraint->GetPathFraction();
+        const JPH::Mat44 old_frame = path_constraint->GetBody1()->GetCenterOfMassTransform() *
+                                     path_constraint->GetConstraintToBody1Matrix() *
+                                     path_frame(*path_constraint->GetPath(), fraction);
+        const JPH::Mat44 new_frame =
+                path_pose(current->transform) * path_frame(new_path, std::min(fraction, new_path.GetPathMaxFraction()));
+
+        const JPH::BodyID body = path_constraint->GetBody2()->GetID();
+        const JPH::Mat44 moved =
+                new_frame * old_frame.InversedRotationTranslation() * body_interface.GetWorldTransform(body);
+        body_interface.SetPositionAndRotation(body, moved.GetTranslation(), moved.GetQuaternion().Normalized(),
+                                              JPH::EActivation::Activate);
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 

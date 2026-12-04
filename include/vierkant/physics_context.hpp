@@ -473,6 +473,7 @@ public:
     vierkant::ConstraintId create_constraint(const constraint::constraint_t &constraint, uint32_t objectId1,
                                              uint32_t objectId2);
 
+    //! objects whose constraints need a rebuild. includes path-constraints whose path has changed
     std::unordered_set<uint32_t> dirty_contraint_objects();
 
     collision::mesh_provider_fn mesh_provider;
@@ -486,6 +487,9 @@ public:
     std::function<std::optional<path_object_t>(uint32_t objectId)> path_provider;
 
 private:
+    //! moves the bodies on changed paths with their path, before the rebuild
+    void carry_path_bodies(uint32_t objectId);
+
     struct engine;
     std::unique_ptr<engine, std::function<void(engine *)>> m_engine;
 };

@@ -102,7 +102,8 @@ void serialize(Archive &archive, vierkant::constraint::hinge_t &c)
             cereal::make_nvp("hinge_axis1", c.hinge_axis1), cereal::make_nvp("point2", c.point2),
             cereal::make_nvp("hinge_axis2", c.hinge_axis2), cereal::make_nvp("limits_min", c.limits_min),
             cereal::make_nvp("limits_spring_settings", c.limits_spring_settings),
-            cereal::make_nvp("max_friction_torque", c.max_friction_torque), cereal::make_nvp("motor", c.motor));
+            cereal::make_nvp("max_friction_torque", c.max_friction_torque), cereal::make_nvp("motor", c.motor),
+            cereal::make_optional_nvp("limits_max", c.limits_max, vierkant::constraint::hinge_t{}.limits_max));
 }
 
 template<class Archive>

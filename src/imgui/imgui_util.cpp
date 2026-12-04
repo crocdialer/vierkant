@@ -2411,8 +2411,8 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
                 {
                     auto &body_constraint = *body_constraint_it;
 
-                    const char *constraint_items[] = {"None",  "Point", "Distance", "Slider",
-                                                      "Hinge", "Gear",  "Cone",     "SwingTwist"};
+                    const char *constraint_items[] = {"None", "Point", "Distance",   "Slider", "Hinge",
+                                                      "Gear", "Cone",  "SwingTwist", "Path"};
                     int constraint_index = 0;
 
                     std::visit(
@@ -2425,6 +2425,7 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
                                 if constexpr(std::is_same_v<T, constraint::gear_t>) { constraint_index = 5; }
                                 if constexpr(std::is_same_v<T, constraint::cone_t>) { constraint_index = 6; }
                                 if constexpr(std::is_same_v<T, constraint::swing_twist_t>) { constraint_index = 7; }
+                                if constexpr(std::is_same_v<T, constraint::path_t>) { constraint_index = 8; }
                             },
                             body_constraint.constraint);
 
@@ -2439,11 +2440,14 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
                             continue;
                         }
 
-                        // the 2nd body, by object-id
-                        change |= draw_object_ref_combo(
-                                scene, "body_id2", body_constraint.body_id2, [&not_self](const Object3D &obj) {
-                                    return not_self(obj) && component_exists<vierkant::physics_component_t>(obj);
-                                });
+                        // the 2nd body, by object-id. "<none>" is the world. a path-constraint does not use it
+                        if(!std::holds_alternative<constraint::path_t>(body_constraint.constraint))
+                        {
+                            change |= draw_object_ref_combo(
+                                    scene, "body_id2", body_constraint.body_id2, [&not_self](const Object3D &obj) {
+                                        return not_self(obj) && component_exists<vierkant::physics_component_t>(obj);
+                                    });
+                        }
 
                         auto draw_contraint_space = [](constraint::ConstraintSpace &space) {
                             const char *space_items[] = {"LocalToBodyCOM", "World"};
@@ -2532,13 +2536,14 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
                                 case 5: body_constraint.constraint = constraint::gear_t{}; break;
                                 case 6: body_constraint.constraint = constraint::cone_t{}; break;
                                 case 7: body_constraint.constraint = constraint::swing_twist_t{}; break;
+                                case 8: body_constraint.constraint = constraint::path_t{}; break;
                                 default: break;
                             }
                             change = true;
                         }
 
                         std::visit(
-                                [&change, draw_spring_settings, draw_motor_state,
+                                [&change, &scene, &not_self, draw_spring_settings, draw_motor_state,
                                  draw_contraint_space](auto &&constraint) mutable {
                                     using T = std::decay_t<decltype(constraint)>;
                                     if constexpr(std::is_same_v<T, ConstraintId>) { return; }
@@ -2651,6 +2656,33 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
                                         change |= draw_motor_state(
                                                 constraint.twist_motor, "twist_motor",
                                                 glm::vec2(constraint.twist_min_angle, constraint.twist_max_angle));
+                                    }
+
+                                    if constexpr(std::is_same_v<T, constraint::path_t>)
+                                    {
+                                        // sharp corners are not supported: jolt treats the path as smooth
+                                        change |= draw_object_ref_combo(
+                                                scene, "path", constraint.path, [&not_self](const Object3D &obj) {
+                                                    return not_self(obj) &&
+                                                           obj.has_component<vierkant::path_component_t>();
+                                                });
+
+                                        const char *rotation_items[] = {"Free",
+                                                                        "ConstrainAroundTangent",
+                                                                        "ConstrainAroundNormal",
+                                                                        "ConstrainAroundBinormal",
+                                                                        "ConstrainToPath",
+                                                                        "FullyConstrained"};
+                                        int rotation_index = static_cast<int>(constraint.rotation);
+                                        if(ImGui::Combo("rotation", &rotation_index, rotation_items,
+                                                        IM_ARRAYSIZE(rotation_items)))
+                                        {
+                                            constraint.rotation = static_cast<constraint::PathRotation>(rotation_index);
+                                            change = true;
+                                        }
+                                        change |=
+                                                ImGui::InputFloat("max_friction_force", &constraint.max_friction_force);
+                                        change |= draw_motor_state(constraint.motor);
                                     }
                                 },
                                 body_constraint.constraint);

@@ -1109,6 +1109,9 @@ vierkant::baked_curve_t world_curve(vierkant::curve_t curve, const vierkant::tra
     return vierkant::bake_curve(curve);
 }
 
+//! marks a path-constraint that uses a path on the sliding sphere itself
+const auto sphere_path_id = vierkant::ObjectId::from_name("sphere");
+
 struct path_run_t
 {
     //! distance of the body to the path
@@ -1119,6 +1122,9 @@ struct path_run_t
 
     //! speed of the body, at each second
     std::vector<float> speeds;
+
+    //! a constraint was made
+    bool constrained = false;
 
     //! rotation of the body at the end, and the frame of the path there and at the start
     glm::quat rotation = {};
@@ -1165,6 +1171,11 @@ path_run_t run_on_path(const std::vector<glm::vec3> &points, constraint::path_t 
     const auto sphere_id = sphere->add_component<vierkant::id_component_t>().id;
 
     if(!path_constraint.path) { path_constraint.path = path_id; }
+    else if(path_constraint.path == sphere_path_id)
+    {
+        path_constraint.path = sphere_id;
+        sphere->add_component<vierkant::path_component_t>({.curve = curve});
+    }
     vierkant::constraint_component_t constraint_cmp = {};
     constraint_cmp.body_constraints = {{path_constraint, sphere_id, {}}};
     sphere->add_component(constraint_cmp);
@@ -1183,6 +1194,13 @@ path_run_t run_on_path(const std::vector<glm::vec3> &points, constraint::path_t 
     ret.along = vierkant::closest_distance(baked, position);
     ret.off_path = glm::length(vierkant::sample_curve(baked, ret.along).position - position);
     ret.rotation = sphere->global_transform().rotation;
+
+    // build the constraints again, to see if one is made
+    ret.constrained = scene->physics_context().add_constraints(
+            sphere->id(), constraint_cmp, [&scene](const vierkant::ObjectId &id) -> std::optional<uint32_t> {
+                auto *obj = scene->object_by_id(id);
+                return obj ? std::optional(obj->id()) : std::nullopt;
+            });
     ret.frame_start = curve_frame(baked, start);
     ret.frame_end = curve_frame(baked, ret.along);
     return ret;
@@ -1199,15 +1217,20 @@ TEST(PhysicsContext, path_constraint_slides)
     for(bool path_body: {false, true})
     {
         const auto run = run_on_path(points, {}, path_body, 1);
+        EXPECT_TRUE(run.constrained);
         EXPECT_LT(run.off_path, .02f) << "path_body: " << path_body;
         EXPECT_GT(run.along, 1.f) << "path_body: " << path_body;
     }
 
-    // a path that does not resolve is none: the sphere falls
-    EXPECT_GT(run_on_path(points, {.path = vierkant::ObjectId::random()}, false, 1).off_path, 1.f);
-
-    // a path of length 0 is none
-    EXPECT_GT(run_on_path({{0.f, 0.f, 0.f}}, {}, false, 1).off_path, 1.f);
+    // no constraint, the sphere falls: a path that does not resolve, a path of length 0,
+    // and a path on the sliding object itself
+    for(const auto &run:
+        {run_on_path(points, {.path = vierkant::ObjectId::random()}, false, 1),
+         run_on_path({{0.f, 0.f, 0.f}}, {}, false, 1), run_on_path(points, {.path = sphere_path_id}, false, 1)})
+    {
+        EXPECT_FALSE(run.constrained);
+        EXPECT_GT(run.off_path, 1.f);
+    }
 }
 
 TEST(PhysicsContext, path_constraint_motor)
@@ -1280,4 +1303,185 @@ TEST(PhysicsContext, path_constraint_serialization)
     ASSERT_EQ(loaded.body_constraints.size(), 1);
     EXPECT_EQ(loaded.body_constraints[0].constraint, cmp.body_constraints[0].constraint);
     EXPECT_EQ(loaded.body_constraints[0].body_id1, cmp.body_constraints[0].body_id1);
+}
+
+TEST(PhysicsContext, hinge_limits_serialization)
+{
+    auto write = [](const vierkant::constraint::hinge_t &in) {
+        std::stringstream ss;
+        {
+            cereal::JSONOutputArchive archive(ss);
+            archive(cereal::make_nvp("hinge", in));
+        }
+        return ss.str();
+    };
+    auto read = [](const std::string &json) {
+        std::stringstream ss(json);
+        vierkant::constraint::hinge_t out = {};
+        cereal::JSONInputArchive archive(ss);
+        archive(cereal::make_nvp("hinge", out));
+        return out;
+    };
+    const std::string json = write({.limits_min = -.5f, .limits_max = 1.f});
+    EXPECT_EQ(read(json).limits_min, -.5f);
+    EXPECT_EQ(read(json).limits_max, 1.f);
+
+    // a file written without limits_max loads with the default
+    CEREAL_RAPIDJSON_NAMESPACE::Document doc;
+    doc.Parse(json.c_str());
+    ASSERT_TRUE(doc["hinge"].RemoveMember("limits_max"));
+    CEREAL_RAPIDJSON_NAMESPACE::StringBuffer buffer;
+    CEREAL_RAPIDJSON_NAMESPACE::Writer<CEREAL_RAPIDJSON_NAMESPACE::StringBuffer> writer(buffer);
+    doc.Accept(writer);
+    EXPECT_EQ(read(buffer.GetString()).limits_max, vierkant::constraint::hinge_t{}.limits_max);
+}
+
+TEST(PhysicsContext, cone_twist_axes)
+{
+    // a box on a cone-constraint to the world: its x-axis must turn into the world's y-axis
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+
+    auto box = object_store->create_object();
+    box->set_transform({.translation = {0.f, 2.f, 0.f}});
+    box->add_component<vierkant::physics_component_t>(
+            {.shape = collision::box_t{.half_extents = glm::vec3(.25f)}, .mass = 1.f});
+    const auto box_id = box->add_component<vierkant::id_component_t>().id;
+
+    vierkant::constraint_component_t constraint_cmp = {};
+    constraint_cmp.body_constraints = {{constraint::cone_t{.point1 = {0.f, 0.f, 0.f},
+                                                           .twist_axis1 = {1.f, 0.f, 0.f},
+                                                           .point2 = {0.f, 2.f, 0.f},
+                                                           .twist_axis2 = {0.f, 1.f, 0.f},
+                                                           .half_cone_angle = .05f},
+                                        box_id,
+                                        {}}};
+    box->add_component(constraint_cmp);
+    scene->add_object(box);
+
+    for(uint32_t i = 0; i < 120; ++i) { scene->update(1.0 / 60.0); }
+    const glm::vec3 x_axis = box->global_transform().rotation * glm::vec3(1.f, 0.f, 0.f);
+    EXPECT_LT(std::acos(std::clamp(glm::dot(x_axis, glm::vec3(0.f, 1.f, 0.f)), -1.f, 1.f)), .15f);
+}
+
+TEST(PhysicsContext, path_constraint_rebuild)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+
+    // a level path, fixed to the world, and a sphere that rests 2 m along it
+    vierkant::transform_t path_transform = {.translation = {1.f, 4.f, -2.f}, .scale = {2.f, 1.f, 1.f}};
+    vierkant::curve_t curve;
+    for(const auto &p: {glm::vec3(0.f), glm::vec3(2.f, 0.f, -1.f), glm::vec3(4.f, 0.f, 1.f), glm::vec3(6.f, 0.f, 0.f)})
+    {
+        curve.points.push_back({.position = p});
+    }
+
+    auto path = object_store->create_object();
+    path->set_transform(path_transform);
+    path->add_component<vierkant::path_component_t>({.curve = curve});
+    const auto path_id = path->add_component<vierkant::id_component_t>().id;
+
+    auto sphere = object_store->create_object();
+    sphere->set_transform({.translation = vierkant::sample_curve(world_curve(curve, path_transform), 2.f).position});
+    sphere->add_component<vierkant::physics_component_t>(
+            {.shape = collision::sphere_t{.radius = .2f}, .mass = 1.f, .linear_damping = 0.f});
+    const auto sphere_id = sphere->add_component<vierkant::id_component_t>().id;
+    vierkant::constraint_component_t constraint_cmp = {};
+    constraint_cmp.body_constraints = {{constraint::path_t{.path = path_id}, sphere_id, {}}};
+    sphere->add_component(constraint_cmp);
+
+    scene->add_object(path);
+    scene->add_object(sphere);
+
+    // the sphere on the current path: distance off it, and distance along it
+    auto on_path = [&]() {
+        for(uint32_t i = 0; i < 30; ++i) { scene->update(1.0 / 60.0); }
+        const auto baked =
+                world_curve(path->get_component<vierkant::path_component_t>().curve, path->global_transform());
+        const glm::vec3 position = sphere->global_transform().translation;
+        const float along = vierkant::closest_distance(baked, position);
+        return std::make_pair(glm::length(vierkant::sample_curve(baked, along).position - position), along);
+    };
+    auto [off_path, along] = on_path();
+    EXPECT_LT(off_path, .02f);
+    EXPECT_NEAR(along, 2.f, .02f);
+
+    // a curve edit: the sphere moves with the path
+    for(auto &p: path->get_component<vierkant::path_component_t>().curve.points) { p.position.y += 1.f; }
+    std::tie(off_path, along) = on_path();
+    EXPECT_LT(off_path, .02f);
+    EXPECT_NEAR(along, 2.f, .02f);
+
+    // the path-object moves and turns: the sphere moves and turns with it
+    path_transform.translation += glm::vec3(0.f, 0.f, 3.f);
+    path_transform.rotation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.f, 1.f, 0.f));
+    path->set_transform(path_transform);
+    std::tie(off_path, along) = on_path();
+    EXPECT_LT(off_path, .02f);
+    EXPECT_NEAR(along, 2.f, .02f);
+    EXPECT_LT(glm::angle(glm::inverse(sphere->global_transform().rotation) * path_transform.rotation), .02f);
+
+    // the path is gone: no constraint, the sphere falls
+    const float height = sphere->global_transform().translation.y;
+    path->remove_component<vierkant::path_component_t>();
+    for(uint32_t i = 0; i < 30; ++i) { scene->update(1.0 / 60.0); }
+    EXPECT_LT(sphere->global_transform().translation.y, height - .5f);
+}
+
+TEST(PhysicsContext, path_constraint_moving_path)
+{
+    // a level path, on a body or fixed to the world. returns if moving the path-object asks for a rebuild,
+    // and the distance of the sphere to the moved path
+    auto move_path = [](bool path_body) {
+        std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+        auto scene = vierkant::PhysicsScene::create(object_store);
+
+        vierkant::transform_t path_transform = {.translation = {1.f, 4.f, -2.f}};
+        vierkant::curve_t curve = {.points = {{.position = {0.f, 0.f, 0.f}}, {.position = {6.f, 0.f, 0.f}}}};
+
+        auto path = object_store->create_object();
+        path->set_transform(path_transform);
+        path->add_component<vierkant::path_component_t>({.curve = curve});
+        const auto path_id = path->add_component<vierkant::id_component_t>().id;
+        if(path_body)
+        {
+            path->add_component<vierkant::physics_component_t>(
+                    {.shape = collision::box_t{.half_extents = glm::vec3(.1f)}, .sensor = true});
+        }
+
+        auto sphere = object_store->create_object();
+        sphere->set_transform({.translation = path_transform.translation + glm::vec3(2.f, 0.f, 0.f)});
+        sphere->add_component<vierkant::physics_component_t>(
+                {.shape = collision::sphere_t{.radius = .2f}, .mass = 1.f});
+        const auto sphere_id = sphere->add_component<vierkant::id_component_t>().id;
+        vierkant::constraint_component_t constraint_cmp = {};
+        constraint_cmp.body_constraints = {{constraint::path_t{.path = path_id}, sphere_id, {}}};
+        sphere->add_component(constraint_cmp);
+
+        scene->add_object(path);
+        scene->add_object(sphere);
+        for(uint32_t i = 0; i < 10; ++i) { scene->update(1.0 / 60.0); }
+
+        path_transform.translation.z += .5f;
+        path->set_transform(path_transform);
+        const bool rebuild = scene->physics_context().dirty_contraint_objects().contains(sphere->id());
+
+        for(uint32_t i = 0; i < 60; ++i) { scene->update(1.0 / 60.0); }
+        const auto baked = world_curve(curve, path->global_transform());
+        const glm::vec3 position = sphere->global_transform().translation;
+        const float off_path = glm::length(
+                vierkant::sample_curve(baked, vierkant::closest_distance(baked, position)).position - position);
+        return std::make_pair(rebuild, off_path);
+    };
+
+    // on a body: jolt carries the path, no rebuild
+    auto [rebuild, off_path] = move_path(true);
+    EXPECT_FALSE(rebuild);
+    EXPECT_LT(off_path, .02f);
+
+    // fixed to the world: a rebuild
+    std::tie(rebuild, off_path) = move_path(false);
+    EXPECT_TRUE(rebuild);
+    EXPECT_LT(off_path, .02f);
 }
