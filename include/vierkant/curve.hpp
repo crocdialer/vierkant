@@ -55,6 +55,9 @@ struct curve_sample_t
     glm::vec3 tangent = {};
 };
 
+//! in- and out-handle of each point, relative to it. auto-handles are resolved
+std::vector<std::pair<glm::vec3, glm::vec3>> curve_handles(const curve_t &curve);
+
 /**
  * @brief   bake_curve resolves auto-handles, builds the Bézier segments and a table of arc-lengths.
  *          a curve with less than 2 points becomes one segment of length 0, at its point or the origin.

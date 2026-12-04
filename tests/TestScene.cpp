@@ -5,6 +5,7 @@
 #include <serialization/component_list_json.hpp>
 #include <serialization/components.hpp>
 #include <serialization/optional_nvp_json.hpp>
+#include <vierkant/imgui/imgui_util.h>
 #include <vierkant/physics_context.hpp>
 
 using namespace vierkant;
@@ -898,4 +899,32 @@ TEST(Scene, emitter_angular_speed)
     }
     // random axes, not one for all
     EXPECT_GT(max_angle, glm::half_pi<float>());
+}
+
+TEST(Scene, object_ref_candidates)
+{
+    auto scene = vierkant::Scene::create();
+    auto plain = scene->create_object(), editor = scene->create_object(), editor_child = scene->create_object();
+    auto instance = scene->create_object(), inner = scene->create_object(), inner_with_id = scene->create_object();
+    auto bone = scene->create_object(), below_bone = scene->create_object();
+
+    editor->layers = LAYER_EDITOR;
+    instance->add_component<subscene_component_t>().scene_id = SceneId::random();
+    inner_with_id->add_component<id_component_t>();
+    bone->add_component<bone_component_t>();
+
+    for(const auto &obj: {plain, editor, instance, bone}) { scene->add_object(obj); }
+    editor->add_child(editor_child);
+    instance->add_child(inner);
+    instance->add_child(inner_with_id);
+    bone->add_child(below_bone);
+
+    // not saved without an id: the instance and its content, the bone. editor-layer: never.
+    const std::vector<Object3D *> expected = {plain.get(), inner_with_id.get(), below_bone.get()};
+    EXPECT_EQ(gui::object_ref_candidates(*scene->root()), expected);
+
+    // filter
+    const auto filtered =
+            gui::object_ref_candidates(*scene->root(), [&](const Object3D &obj) { return &obj != plain.get(); });
+    EXPECT_EQ(filtered, std::vector<Object3D *>({inner_with_id.get(), below_bone.get()}));
 }

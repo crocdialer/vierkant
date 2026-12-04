@@ -199,3 +199,35 @@ TEST(Curve, degenerate)
     expect_near(sample_curve(zero_handles, 0.f).tangent, {1.f, 0.f, 0.f});
     expect_near(sample_curve(zero_handles, curve_length(zero_handles)).tangent, {1.f, 0.f, 0.f});
 }
+
+TEST(Curve, frozen_handles)
+{
+    for(bool closed: {false, true})
+    {
+        // turn every auto-handle into a free one, with the handles it had
+        auto curve = create_curve(test_points, closed);
+        const auto handles = curve_handles(curve);
+        ASSERT_EQ(handles.size(), curve.points.size());
+
+        auto frozen = curve;
+        for(size_t i = 0; i < frozen.points.size(); ++i)
+        {
+            std::tie(frozen.points[i].in_handle, frozen.points[i].out_handle) = handles[i];
+            frozen.points[i].auto_handles = false;
+        }
+        EXPECT_EQ(curve_handles(frozen), handles);
+
+        const auto baked = bake_curve(curve), baked_frozen = bake_curve(frozen);
+        ASSERT_EQ(baked.segments.size(), baked_frozen.segments.size());
+        for(size_t i = 0; i < baked.segments.size(); ++i)
+        {
+            for(size_t j = 0; j < 4; ++j) { expect_near(baked.segments[i][j], baked_frozen.segments[i][j]); }
+        }
+    }
+
+    // a single point has no neighbours: auto gives zero, a free handle stays
+    auto single = create_curve({{1.f, 2.f, 3.f}});
+    EXPECT_EQ(curve_handles(single).front().second, glm::vec3(0.f));
+    single.points.front() = {.position = {1.f, 2.f, 3.f}, .out_handle = {1.f, 0.f, 0.f}, .auto_handles = false};
+    EXPECT_EQ(curve_handles(single).front().second, glm::vec3(1.f, 0.f, 0.f));
+}

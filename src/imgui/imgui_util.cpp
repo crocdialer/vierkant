@@ -131,6 +131,90 @@ void mark_dirty(const vierkant::Object3DPtr &object, uint32_t flags)
     }
 }
 
+std::vector<vierkant::Object3D *> object_ref_candidates(vierkant::Object3D &root, const object_filter_fn_t &filter)
+{
+    std::vector<vierkant::Object3D *> ret;
+
+    // 'in_instance': below a sub-scene instance, which is saved as a reference only
+    auto visit = [&](auto &self, vierkant::Object3D &obj, bool in_instance) -> void {
+        if(obj.layers & vierkant::LAYER_EDITOR) { return; }
+        const auto *subscene_cmp = obj.get_component_ptr<vierkant::subscene_component_t>();
+        in_instance |= &obj != &root && subscene_cmp && subscene_cmp->scene_id;
+
+        // bones are created again on load, objects below them are saved
+        const bool saved = !in_instance && !obj.has_component<vierkant::bone_component_t>();
+
+        if(&obj != &root && (saved || obj.has_component<vierkant::id_component_t>()) && (!filter || filter(obj)))
+        {
+            ret.push_back(&obj);
+        }
+        for(const auto &child: obj.children) { self(self, *child, in_instance); }
+    };
+    visit(visit, root, false);
+    return ret;
+}
+
+bool draw_object_ref_combo(const vierkant::ScenePtr &scene, const char *label, vierkant::ObjectId &id,
+                           const object_filter_fn_t &filter)
+{
+    bool changed = false;
+    const auto *current = id ? scene->object_by_id(id) : nullptr;
+    const std::string preview = current ? asset_label(current->name, id)
+                                : id    ? asset_label("<missing>", id)
+                                        : "<none>";
+
+    if(ImGui::BeginCombo(label, preview.c_str()))
+    {
+        static ImGuiTextFilter text_filter;
+
+        if(ImGui::IsWindowAppearing())
+        {
+            text_filter.Clear();
+            ImGui::SetKeyboardFocusHere();
+        }
+        text_filter.Draw("##filter");
+
+        if(ImGui::Selectable("<none>", !id) && id)
+        {
+            id = vierkant::ObjectId::nil();
+            changed = true;
+        }
+
+        // objects without an object-id get one when picked
+        std::vector<std::pair<vierkant::Object3D *, std::string>> items;
+        for(auto *obj: object_ref_candidates(*scene->root(), filter))
+        {
+            const auto *id_cmp = obj->get_component_ptr<vierkant::id_component_t>();
+            auto item_label = id_cmp ? asset_label(obj->name, id_cmp->id) : obj->name.empty() ? "<unnamed>" : obj->name;
+            if(text_filter.PassFilter(item_label.c_str())) { items.emplace_back(obj, std::move(item_label)); }
+        }
+        std::ranges::sort(items, {}, &std::pair<vierkant::Object3D *, std::string>::second);
+
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(items.size()));
+
+        while(clipper.Step())
+        {
+            for(int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+            {
+                auto &[obj, item_label] = items[i];
+                const auto *id_cmp = obj->get_component_ptr<vierkant::id_component_t>();
+                const bool selected = id_cmp && id_cmp->id == id;
+
+                ImGui::PushID(i);
+                if(ImGui::Selectable(item_label.c_str(), selected) && !selected)
+                {
+                    id = id_cmp ? id_cmp->id : obj->add_component<vierkant::id_component_t>().id;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
 void draw_object_ui(const vierkant::ScenePtr &scene, const vierkant::Object3DPtr &object);
 
 void draw_selection_ui(const vierkant::ScenePtr &scene, const std::set<vierkant::Object3DPtr> &selection);
@@ -783,6 +867,17 @@ void draw_scene_ui(const ScenePtr &scene, Object3DPtr &camera, std::set<vierkant
                 auto new_obj = scene->create_object();
                 new_obj->name = spdlog::fmt_lib::format("blank_{}", new_obj->id() % 1000);
                 scene->add_object(new_obj);
+            }
+
+            // a path of two points, for objects to follow
+            if(ImGui::Button("path"))
+            {
+                auto path_obj = scene->create_object();
+                path_obj->name = spdlog::fmt_lib::format("path_{}", path_obj->id() % 1000);
+                path_obj->set_transform({});
+                path_obj->add_component<vierkant::path_component_t>().curve.points = {
+                        {.position = {0.f, 0.f, 0.f}}, {.position = {0.f, 0.f, -5.f}}};
+                scene->add_object(path_obj);
             }
 
             ImGui::BeginDisabled(!scene->asset_provider()->has_mesh_factory());
@@ -1677,6 +1772,74 @@ void draw_selection_ui(const vierkant::ScenePtr &scene, const std::set<vierkant:
     draw_material_assign_ui(scene, collect_mesh_objects(selection));
 }
 
+//! a new point at 'index': the middle of the segment it splits, or one step on from the last point
+static vierkant::curve_point_t new_curve_point(const vierkant::curve_t &curve, size_t index)
+{
+    const auto &points = curve.points;
+    const bool splits_segment = points.size() >= 2 && (index < points.size() || curve.closed);
+    if(splits_segment)
+    {
+        const auto s = vierkant::bake_curve(curve).segments[index - 1];
+        return {.position = (s[0] + 3.f * s[1] + 3.f * s[2] + s[3]) / 8.f};
+    }
+    if(points.size() >= 2) { return {.position = 2.f * points.back().position - points[points.size() - 2].position}; }
+    if(points.size() == 1) { return {.position = points.back().position + glm::vec3(1.f, 0.f, 0.f)}; }
+    return {};
+}
+
+//! points and handles of a curve
+static void draw_curve_ui(vierkant::curve_t &curve)
+{
+    auto &points = curve.points;
+    std::optional<size_t> insert_at, remove_at;
+
+    ImGui::Checkbox("closed", &curve.closed);
+
+    if(ImGui::TreeNodeEx(&curve, ImGuiTreeNodeFlags_DefaultOpen, "points: %d", static_cast<int>(points.size())))
+    {
+        // auto-handles are shown as they are resolved
+        const auto handles = vierkant::curve_handles(curve);
+
+        for(size_t i = 0; i < points.size(); ++i)
+        {
+            auto &p = points[i];
+            ImGui::PushID(static_cast<int>(i));
+
+            if(ImGui::TreeNode("##point", "point %d", static_cast<int>(i)))
+            {
+                ImGui::InputFloat3("position", glm::value_ptr(p.position));
+
+                // keep the shape: a free point starts with the handles it had
+                if(bool auto_handles = p.auto_handles; ImGui::Checkbox("auto handles", &auto_handles))
+                {
+                    if(!auto_handles) { std::tie(p.in_handle, p.out_handle) = handles[i]; }
+                    p.auto_handles = auto_handles;
+                }
+
+                auto [in_handle, out_handle] = p.auto_handles ? handles[i] : std::pair(p.in_handle, p.out_handle);
+                ImGui::BeginDisabled(p.auto_handles);
+                if(ImGui::InputFloat3("in handle", glm::value_ptr(in_handle))) { p.in_handle = in_handle; }
+                if(ImGui::InputFloat3("out handle", glm::value_ptr(out_handle))) { p.out_handle = out_handle; }
+                ImGui::EndDisabled();
+
+                if(ImGui::Button("insert after")) { insert_at = i + 1; }
+                ImGui::SameLine();
+                if(ImGui::Button("remove")) { remove_at = i; }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if(ImGui::Button("add point")) { insert_at = points.size(); }
+        ImGui::TreePop();
+    }
+
+    if(remove_at) { points.erase(points.begin() + static_cast<ptrdiff_t>(*remove_at)); }
+    else if(insert_at)
+    {
+        points.insert(points.begin() + static_cast<ptrdiff_t>(*insert_at), new_curve_point(curve, *insert_at));
+    }
+}
+
 //! checked checkbox for a present component, returns false once unchecked
 static bool keep_component(const char *label)
 {
@@ -1917,6 +2080,65 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
         }
     }
 
+    // references to the object itself make no sense
+    auto not_self = [&object](const Object3D &obj) { return &obj != object.get(); };
+
+    // look-at-component: turns the object towards a target
+    if(auto *look_at_cmp = object->get_component_ptr<vierkant::look_at_component_t>())
+    {
+        if(!keep_component("look_at")) { object->remove_component<vierkant::look_at_component_t>(); }
+        else
+        {
+            ImGui::PushID("look_at");
+            draw_object_ref_combo(scene, "target", look_at_cmp->target, not_self);
+            ImGui::InputFloat3("point", glm::value_ptr(look_at_cmp->point));
+            ImGui::InputFloat3("up", glm::value_ptr(look_at_cmp->up));
+            ImGui::Checkbox("auto focus", &look_at_cmp->auto_focus);
+            ImGui::PopID();
+        }
+    }
+
+    // path-component: a curve in the object's space
+    if(auto *path_cmp = object->get_component_ptr<vierkant::path_component_t>())
+    {
+        if(!keep_component("path")) { object->remove_component<vierkant::path_component_t>(); }
+        else
+        {
+            ImGui::PushID("path");
+            draw_curve_ui(path_cmp->curve);
+            ImGui::PopID();
+        }
+    }
+
+    // follow-path-component: moves the object along a path
+    if(auto *follow_cmp = object->get_component_ptr<vierkant::follow_path_component_t>())
+    {
+        if(!keep_component("follow_path")) { object->remove_component<vierkant::follow_path_component_t>(); }
+        else
+        {
+            ImGui::PushID("follow_path");
+            draw_object_ref_combo(scene, "path", follow_cmp->path, [&not_self](const Object3D &obj) {
+                return not_self(obj) && obj.has_component<vierkant::path_component_t>();
+            });
+            if(ImGui::InputFloat("duration (s)", &follow_cmp->duration))
+            {
+                follow_cmp->duration = std::max(follow_cmp->duration, 0.f);
+            }
+            if(ImGui::InputFloat("ease in (s)", &follow_cmp->ease_in))
+            {
+                follow_cmp->ease_in = std::max(follow_cmp->ease_in, 0.f);
+            }
+            if(ImGui::InputFloat("ease out (s)", &follow_cmp->ease_out))
+            {
+                follow_cmp->ease_out = std::max(follow_cmp->ease_out, 0.f);
+            }
+            ImGui::Checkbox("loop", &follow_cmp->loop);
+            ImGui::SameLine();
+            ImGui::Checkbox("orient", &follow_cmp->orient);
+            ImGui::PopID();
+        }
+    }
+
     // physics-component: removal is deferred, the PhysicsScene releases the body first
     bool has_physics = component_exists<vierkant::physics_component_t>(*object);
     if(has_physics && !keep_component("physics"))
@@ -2147,14 +2369,11 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                             continue;
                         }
 
-                        // copy 2nd body-UUID into buf
-                        strcpy(text_buf, body_constraint.body_id2.str().c_str());
-
-                        if(ImGui::InputText("body_id2", text_buf, sizeof(text_buf)))
-                        {
-                            body_constraint.body_id2 = vierkant::ObjectId::from_string(text_buf);
-                            change = true;
-                        }
+                        // the 2nd body, by object-id
+                        change |= draw_object_ref_combo(
+                                scene, "body_id2", body_constraint.body_id2, [&not_self](const Object3D &obj) {
+                                    return not_self(obj) && component_exists<vierkant::physics_component_t>(obj);
+                                });
 
                         auto draw_contraint_space = [](constraint::ConstraintSpace &space) {
                             const char *space_items[] = {"LocalToBodyCOM", "World"};

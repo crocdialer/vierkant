@@ -35,6 +35,25 @@ void draw_images_ui(const std::vector<vierkant::ImagePtr> &images);
 void draw_scene_ui(const vierkant::ScenePtr &scene, Object3DPtr &cam,
                    std::set<vierkant::Object3DPtr> *selection = nullptr);
 
+//! selects the objects a reference can point to
+using object_filter_fn_t = std::function<bool(const vierkant::Object3D &)>;
+
+/**
+ * @brief   object_ref_candidates lists the objects below 'root' that a reference can point to.
+ *          editor-layer objects are left out. objects that are not saved with the scene (in a sub-scene
+ *          instance, bones) are listed only if they have an object-id already, a new one would get lost.
+ *
+ * @param   root    the scene-root, not listed itself
+ * @param   filter  optional, objects that fail it are left out
+ * @return  the candidates, in traversal-order
+ */
+std::vector<vierkant::Object3D *> object_ref_candidates(vierkant::Object3D &root,
+                                                        const object_filter_fn_t &filter = {});
+
+//! a combo to pick an object by its object-id. the picked object gets an id_component_t, if it has none
+bool draw_object_ref_combo(const vierkant::ScenePtr &scene, const char *label, vierkant::ObjectId &id,
+                           const object_filter_fn_t &filter = {});
+
 void draw_scene_renderer_settings_ui(const vierkant::SceneRendererPtr &scene_renderer);
 
 void draw_scene_renderer_statistics_ui(const vierkant::SceneRendererPtr &scene_renderer);

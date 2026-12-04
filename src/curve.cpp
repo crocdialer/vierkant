@@ -24,6 +24,38 @@ glm::vec3 bezier_derivative(const std::array<glm::vec3, 4> &p, float t)
 float knot_interval(const glm::vec3 &a, const glm::vec3 &b) { return std::max(std::sqrt(glm::length(b - a)), eps); }
 }// namespace
 
+std::vector<std::pair<glm::vec3, glm::vec3>> curve_handles(const curve_t &curve)
+{
+    const auto &points = curve.points;
+    const auto n = static_cast<int64_t>(points.size());
+
+    // neighbour positions. an open curve gets a mirrored phantom point at each end
+    auto position = [&](int64_t i) -> glm::vec3 {
+        if(curve.closed) { return points[(i % n + n) % n].position; }
+        if(i < 0) { return 2.f * points[0].position - points[1].position; }
+        if(i >= n) { return 2.f * points[n - 1].position - points[n - 2].position; }
+        return points[i].position;
+    };
+
+    std::vector<std::pair<glm::vec3, glm::vec3>> handles(n);
+    for(int64_t i = 0; i < n; ++i)
+    {
+        if(!points[i].auto_handles)
+        {
+            handles[i] = {points[i].in_handle, points[i].out_handle};
+            continue;
+        }
+
+        // a single point has no neighbours
+        if(n < 2) { continue; }
+        const glm::vec3 prev = position(i - 1), p = position(i), next = position(i + 1);
+        const float d0 = knot_interval(prev, p), d1 = knot_interval(p, next);
+        const glm::vec3 m = (p - prev) / d0 - (next - prev) / (d0 + d1) + (next - p) / d1;
+        handles[i] = {-m * d0 / 3.f, m * d1 / 3.f};
+    }
+    return handles;
+}
+
 baked_curve_t bake_curve(const curve_t &curve)
 {
     constexpr uint32_t num_samples = baked_curve_t::samples_per_segment;
@@ -38,29 +70,7 @@ baked_curve_t bake_curve(const curve_t &curve)
         ret.lengths.assign(num_samples + 1, 0.f);
         return ret;
     }
-
-    // neighbour positions. an open curve gets a mirrored phantom point at each end
-    auto position = [&](int64_t i) -> glm::vec3 {
-        if(curve.closed) { return points[(i % n + n) % n].position; }
-        if(i < 0) { return 2.f * points[0].position - points[1].position; }
-        if(i >= n) { return 2.f * points[n - 1].position - points[n - 2].position; }
-        return points[i].position;
-    };
-
-    // in- and out-handle per point
-    std::vector<std::pair<glm::vec3, glm::vec3>> handles(n);
-    for(int64_t i = 0; i < n; ++i)
-    {
-        if(!points[i].auto_handles)
-        {
-            handles[i] = {points[i].in_handle, points[i].out_handle};
-            continue;
-        }
-        const glm::vec3 prev = position(i - 1), p = position(i), next = position(i + 1);
-        const float d0 = knot_interval(prev, p), d1 = knot_interval(p, next);
-        const glm::vec3 m = (p - prev) / d0 - (next - prev) / (d0 + d1) + (next - p) / d1;
-        handles[i] = {-m * d0 / 3.f, m * d1 / 3.f};
-    }
+    const auto handles = curve_handles(curve);
 
     const int64_t num_segments = curve.closed ? n : n - 1;
     ret.segments.reserve(num_segments);
