@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <limits>
+#include <tuple>
 #include <vierkant/curve.hpp>
 
 namespace vierkant
@@ -22,6 +24,88 @@ glm::vec3 bezier_derivative(const std::array<glm::vec3, 4> &p, float t)
 
 //! centripetal knot-interval, clamped so duplicate points do not divide by zero
 float knot_interval(const glm::vec3 &a, const glm::vec3 &b) { return std::max(std::sqrt(glm::length(b - a)), eps); }
+
+//! normalized direction at 't'. a zero derivative (handle of length zero) uses a short step along the curve
+glm::vec3 segment_tangent(const std::array<glm::vec3, 4> &segment, float t)
+{
+    glm::vec3 dir = bezier_derivative(segment, t);
+    if(glm::length(dir) < eps)
+    {
+        constexpr float h = 1.e-3f;
+        const glm::vec3 p = bezier(segment, t);
+        dir = t < .5f ? bezier(segment, t + h) - p : p - bezier(segment, t - h);
+    }
+    return glm::length(dir) > eps ? glm::normalize(dir) : glm::vec3(0.f);
+}
+
+//! 'v' without its part along 't', normalized. falls back to the x- or z-axis if 'v' is parallel to 't'
+glm::vec3 perpendicular(const glm::vec3 &v, const glm::vec3 &t)
+{
+    for(const auto &w: {v, glm::vec3(1.f, 0.f, 0.f), glm::vec3(0.f, 0.f, 1.f)})
+    {
+        const glm::vec3 p = w - glm::dot(w, t) * t;
+        if(glm::length(p) > 1.e-3f) { return glm::normalize(p); }
+    }
+    return glm::vec3(0.f, 1.f, 0.f);
+}
+
+//! segment and parameter of sample 'k'
+std::pair<size_t, float> sample_param(const baked_curve_t &baked, size_t k)
+{
+    constexpr uint32_t num_samples = baked_curve_t::samples_per_segment;
+    const size_t s = std::min<size_t>(k / num_samples, baked.segments.size() - 1);
+    return {s, static_cast<float>(k - s * num_samples) / num_samples};
+}
+
+//! carries normal 'n' from (p0, t0) to (p1, t1) by double reflection (Wang et al. 2008): no turn around the tangent
+glm::vec3 transport_normal(glm::vec3 n, glm::vec3 t0, const glm::vec3 &p0, const glm::vec3 &p1, const glm::vec3 &t1)
+{
+    const glm::vec3 v1 = p1 - p0;
+    if(const float c1 = glm::dot(v1, v1); c1 > eps * eps)
+    {
+        n -= 2.f / c1 * glm::dot(v1, n) * v1;
+        t0 -= 2.f / c1 * glm::dot(v1, t0) * v1;
+    }
+    const glm::vec3 v2 = t1 - t0;
+    if(const float c2 = glm::dot(v2, v2); c2 > eps * eps) { n -= 2.f / c2 * glm::dot(v2, n) * v2; }
+    return perpendicular(n, t1);
+}
+
+//! position and tangent at sample 'k'
+std::pair<glm::vec3, glm::vec3> sample_point(const baked_curve_t &baked, size_t k)
+{
+    const auto [s, t] = sample_param(baked, k);
+    return {bezier(baked.segments[s], t), segment_tangent(baked.segments[s], t)};
+}
+
+//! rotation-minimizing normals. a closed curve spreads the twist at its seam
+std::vector<glm::vec3> curve_normals(const baked_curve_t &baked)
+{
+    const size_t num = baked.lengths.size();
+    std::vector<glm::vec3> positions(num), tangents(num), normals(num);
+    for(size_t k = 0; k < num; ++k) { std::tie(positions[k], tangents[k]) = sample_point(baked, k); }
+    normals[0] = perpendicular(glm::vec3(0.f, 1.f, 0.f), tangents[0]);
+
+    for(size_t k = 1; k < num; ++k)
+    {
+        normals[k] = transport_normal(normals[k - 1], tangents[k - 1], positions[k - 1], positions[k], tangents[k]);
+    }
+
+    // turn around the tangent, evenly by length, so the last normal meets the first
+    const float length = baked.lengths.back();
+    if(baked.closed && length > 0.f)
+    {
+        const glm::vec3 &t = tangents.back(), &n = normals.back();
+        const glm::vec3 target = perpendicular(normals.front(), t);
+        const float angle = std::atan2(glm::dot(glm::cross(n, target), t), glm::dot(n, target));
+        for(size_t k = 0; k < num; ++k)
+        {
+            const float a = angle * baked.lengths[k] / length;
+            normals[k] = normals[k] * std::cos(a) + glm::cross(tangents[k], normals[k]) * std::sin(a);
+        }
+    }
+    return normals;
+}
 }// namespace
 
 std::vector<std::pair<glm::vec3, glm::vec3>> curve_handles(const curve_t &curve)
@@ -68,11 +152,13 @@ baked_curve_t bake_curve(const curve_t &curve)
         const glm::vec3 p = n ? points[0].position : glm::vec3(0.f);
         ret.segments = {{p, p, p, p}};
         ret.lengths.assign(num_samples + 1, 0.f);
+        ret.normals.assign(num_samples + 1, glm::vec3(0.f, 1.f, 0.f));
         return ret;
     }
     const auto handles = curve_handles(curve);
 
     const int64_t num_segments = curve.closed ? n : n - 1;
+    ret.closed = curve.closed;
     ret.segments.reserve(num_segments);
     ret.lengths.reserve(num_segments * num_samples + 1);
     ret.lengths.push_back(0.f);
@@ -91,6 +177,7 @@ baked_curve_t bake_curve(const curve_t &curve)
             last = p;
         }
     }
+    ret.normals = curve_normals(ret);
     return ret;
 }
 
@@ -129,16 +216,63 @@ curve_sample_t sample_curve(const baked_curve_t &baked, float distance)
 
     curve_sample_t ret;
     ret.position = bezier(segment, t);
+    ret.tangent = segment_tangent(segment, t);
 
-    // a zero derivative (handle of length zero): use a short step along the curve
-    glm::vec3 dir = bezier_derivative(segment, t);
-    if(glm::length(dir) < eps)
-    {
-        constexpr float h = 1.e-3f;
-        dir = t < .5f ? bezier(segment, t + h) - ret.position : ret.position - bezier(segment, t - h);
-    }
-    ret.tangent = glm::length(dir) > eps ? glm::normalize(dir) : glm::vec3(0.f);
+    // carry the normals at both ends of the interval to the point, then blend
+    const auto [p0, tangent0] = sample_point(baked, i);
+    const auto [p1, tangent1] = sample_point(baked, i + 1);
+    const glm::vec3 n0 = transport_normal(baked.normals[i], tangent0, p0, ret.position, ret.tangent);
+    const glm::vec3 n1 = transport_normal(baked.normals[i + 1], tangent1, p1, ret.position, ret.tangent);
+    ret.normal = perpendicular(glm::mix(n0, n1, frac), ret.tangent);
     return ret;
+}
+
+float closest_distance(const baked_curve_t &baked, const glm::vec3 &point)
+{
+    const auto &lengths = baked.lengths;
+    const float length = lengths.back();
+    const size_t last = lengths.size() - 1;
+
+    // nearest sample
+    size_t k = 0;
+    float best = std::numeric_limits<float>::max();
+    for(size_t j = 0; j <= last; ++j)
+    {
+        const auto [s, t] = sample_param(baked, j);
+        if(const float d2 = glm::length2(bezier(baked.segments[s], t) - point); d2 < best)
+        {
+            best = d2;
+            k = j;
+        }
+    }
+
+    // the intervals next to it. a closed curve wraps around
+    auto wrap = [&](float d) { return baked.closed && length > 0.f ? d - length * std::floor(d / length) : d; };
+    float lo = lengths[k], hi = lengths[k];
+    if(k > 0) { lo = lengths[k - 1]; }
+    else if(baked.closed) { lo = lengths[last - 1] - length; }
+    if(k < last) { hi = lengths[k + 1]; }
+    else if(baked.closed) { hi = length + lengths[1]; }
+
+    // the distance to 'point' has a minimum where the curve turns from moving towards it to moving away
+    auto slope = [&](float d) {
+        const auto s = sample_curve(baked, wrap(d));
+        return glm::dot(s.position - point, s.tangent);
+    };
+    auto dist2 = [&](float d) { return glm::length2(sample_curve(baked, wrap(d)).position - point); };
+
+    float ret = lengths[k];
+    for(auto [a, b]: {std::pair(lo, lengths[k]), std::pair(lengths[k], hi)})
+    {
+        if(!(slope(a) < 0.f && slope(b) > 0.f)) { continue; }
+        for(uint32_t i = 0; i < 24; ++i)
+        {
+            const float mid = .5f * (a + b);
+            (slope(mid) < 0.f ? a : b) = mid;
+        }
+        if(const float d = .5f * (a + b); dist2(d) < dist2(ret)) { ret = d; }
+    }
+    return wrap(ret);
 }
 
 }// namespace vierkant

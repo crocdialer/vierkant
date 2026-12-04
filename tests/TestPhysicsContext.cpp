@@ -3,6 +3,8 @@
 #include <vierkant/Scene.hpp>
 #include <vierkant/physics_context.hpp>
 
+#include <curve_path.hpp>
+
 #include <cereal/archives/json.hpp>
 #include <cereal/types/unordered_set.hpp>
 #include <serialization/collision_cereal.hpp>
@@ -1040,4 +1042,48 @@ TEST(PhysicsContext, mode_on_disabled_object)
     box->enabled = true;
     scene->update(0.0);
     EXPECT_TRUE(context.contains(box->id()));
+}
+
+TEST(PhysicsContext, curve_path)
+{
+    auto glm_cast = [](const JPH::Vec3 &v) { return glm::vec3(v.GetX(), v.GetY(), v.GetZ()); };
+
+    for(bool closed: {false, true})
+    {
+        vierkant::curve_t curve = {.closed = closed};
+        for(const auto &p:
+            {glm::vec3(0.f), glm::vec3(2.f, 0.f, 0.f), glm::vec3(3.f, 1.f, -2.f), glm::vec3(0.f, 3.f, -4.f)})
+        {
+            curve.points.push_back({.position = p});
+        }
+        const auto baked = vierkant::bake_curve(curve);
+        const float length = vierkant::curve_length(baked);
+
+        vierkant::CurvePath path(baked);
+        EXPECT_EQ(path.IsLooping(), closed);
+        EXPECT_EQ(path.GetPathMaxFraction(), length);
+
+        constexpr uint32_t num_steps = 100;
+        for(uint32_t i = 0; i <= num_steps; ++i)
+        {
+            // the fraction is the distance along the curve
+            const float d = length * static_cast<float>(i) / num_steps;
+            const auto s = vierkant::sample_curve(baked, d);
+            JPH::Vec3 position, tangent, normal, binormal;
+            path.GetPointOnPath(d, position, tangent, normal, binormal);
+            EXPECT_EQ(glm_cast(position), s.position);
+            EXPECT_EQ(glm_cast(tangent), s.tangent);
+            EXPECT_EQ(glm_cast(normal), s.normal);
+
+            // orthonormal, in Jolt's order: normal x tangent = binormal
+            EXPECT_TRUE(tangent.IsNormalized(1.e-5f));
+            EXPECT_TRUE(normal.IsNormalized(1.e-5f));
+            EXPECT_TRUE(binormal.IsNormalized(1.e-5f));
+            EXPECT_NEAR(tangent.Dot(normal), 0.f, 1.e-5f);
+            EXPECT_TRUE(normal.Cross(tangent).IsClose(binormal, 1.e-10f));
+            EXPECT_TRUE(tangent.Cross(binormal).IsClose(normal, 1.e-10f));
+
+            EXPECT_EQ(path.GetClosestPoint(position, 0.f), vierkant::closest_distance(baked, s.position));
+        }
+    }
 }

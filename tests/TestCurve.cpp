@@ -231,3 +231,117 @@ TEST(Curve, frozen_handles)
     single.points.front() = {.position = {1.f, 2.f, 3.f}, .out_handle = {1.f, 0.f, 0.f}, .auto_handles = false};
     EXPECT_EQ(curve_handles(single).front().second, glm::vec3(1.f, 0.f, 0.f));
 }
+
+TEST(Curve, normals)
+{
+    constexpr uint32_t num_steps = 4000;
+    const glm::vec3 up = {0.f, 1.f, 0.f};
+
+    // twist-rate of a frame along the curve: turn of the normal around the tangent, per distance
+    auto max_twist = [](const baked_curve_t &baked, auto normal_fn) {
+        const float step = curve_length(baked) / num_steps;
+        float ret = 0.f;
+        for(uint32_t i = 0; i < num_steps; ++i)
+        {
+            // binormal in the middle of the step
+            const auto s0 = sample_curve(baked, step * i), s1 = sample_curve(baked, step * (i + 1));
+            const glm::vec3 n0 = normal_fn(s0), n1 = normal_fn(s1);
+            const glm::vec3 b = glm::normalize(glm::cross(s0.tangent + s1.tangent, n0 + n1));
+            ret = std::max(ret, std::abs(glm::dot(n1 - n0, b)) / step);
+        }
+        return ret;
+    };
+    auto rmf_normal = [](const curve_sample_t &s) { return s.normal; };
+
+    for(bool closed: {false, true})
+    {
+        auto baked = bake_curve(create_curve(test_points, closed));
+        const float length = curve_length(baked);
+        ASSERT_EQ(baked.normals.size(), baked.lengths.size());
+        EXPECT_EQ(baked.closed, closed);
+
+        // unit length, perpendicular to the tangent
+        for(uint32_t i = 0; i <= num_steps; ++i)
+        {
+            const auto s = sample_curve(baked, length * static_cast<float>(i) / num_steps);
+            EXPECT_NEAR(glm::length(s.normal), 1.f, 1.e-5f);
+            EXPECT_NEAR(glm::dot(s.normal, s.tangent), 0.f, 1.e-5f);
+        }
+
+        // starts at world-up, projected
+        const auto start = sample_curve(baked, 0.f);
+        expect_near(start.normal, glm::normalize(up - glm::dot(up, start.tangent) * start.tangent));
+
+        if(!closed)
+        {
+            // rotation-minimizing: no twist. what remains is the error of the finite difference
+            EXPECT_LT(max_twist(baked, rmf_normal), .002f);
+
+            // control: world-up, projected on the same curve, twists
+            auto up_normal = [&up](const curve_sample_t &s) {
+                return glm::normalize(up - glm::dot(up, s.tangent) * s.tangent);
+            };
+            EXPECT_GT(max_twist(baked, up_normal), .1f);
+        }
+        else
+        {
+            // the seam: the last normal meets the first
+            expect_near(sample_curve(baked, length).normal, sample_curve(baked, 0.f).normal, 1.e-4f);
+        }
+    }
+
+    // a curve that starts straight up: the normal falls back to another axis
+    auto vertical = bake_curve(create_curve({{0.f, 0.f, 0.f}, {0.f, 2.f, 0.f}}));
+    const auto s = sample_curve(vertical, 1.f);
+    EXPECT_NEAR(glm::length(s.normal), 1.f, 1.e-5f);
+    EXPECT_NEAR(glm::dot(s.normal, s.tangent), 0.f, 1.e-5f);
+
+    // no points: world-up
+    expect_near(sample_curve(bake_curve({}), 0.f).normal, up);
+}
+
+TEST(Curve, closest_distance)
+{
+    constexpr uint32_t num_steps = 500;
+
+    for(bool closed: {false, true})
+    {
+        auto baked = bake_curve(create_curve(test_points, closed));
+        const float length = curve_length(baked);
+
+        for(uint32_t i = 0; i <= num_steps; ++i)
+        {
+            const float d = length * static_cast<float>(i) / num_steps;
+            const auto s = sample_curve(baked, d);
+
+            // on the curve, and a little off it, sideways
+            for(const auto &offset: {glm::vec3(0.f), .01f * s.normal, .01f * glm::cross(s.tangent, s.normal)})
+            {
+                const float found = closest_distance(baked, s.position + offset);
+                EXPECT_GE(found, 0.f);
+                EXPECT_LE(found, length);
+
+                // the start of a closed curve is also its end
+                const float error =
+                        closed ? std::min(std::abs(found - d), length - std::abs(found - d)) : std::abs(found - d);
+                EXPECT_LT(error, 1.e-3f) << "closed: " << closed << ", d: " << d;
+            }
+        }
+    }
+
+    // around the seam of a closed curve, inside the first and the last sample-interval
+    auto closed = bake_curve(create_curve(test_points, true));
+    for(float d: {.005f, curve_length(closed) - .005f})
+    {
+        EXPECT_NEAR(closest_distance(closed, sample_curve(closed, d).position), d, 1.e-3f);
+    }
+
+    // points beyond the ends of an open curve: exactly the ends
+    auto open = bake_curve(create_curve(test_points));
+    EXPECT_EQ(closest_distance(open, test_points.front() - sample_curve(open, 0.f).tangent), 0.f);
+    EXPECT_EQ(closest_distance(open, test_points.back() + sample_curve(open, curve_length(open)).tangent),
+              curve_length(open));
+
+    // no points
+    EXPECT_EQ(closest_distance(bake_curve({}), {1.f, 2.f, 3.f}), 0.f);
+}

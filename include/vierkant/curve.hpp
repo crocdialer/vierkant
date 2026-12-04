@@ -44,6 +44,12 @@ struct baked_curve_t
 
     //! cumulative length at each sample, samples_per_segment per segment, plus one
     std::vector<float> lengths;
+
+    //! rotation-minimizing normal at each sample, starts at world-up
+    std::vector<glm::vec3> normals;
+
+    //! the last segment ends at the start of the first
+    bool closed = false;
 };
 
 //! position and direction on a curve
@@ -53,6 +59,9 @@ struct curve_sample_t
 
     //! normalized, zero if undefined
     glm::vec3 tangent = {};
+
+    //! normalized, perpendicular to 'tangent'
+    glm::vec3 normal = {};
 };
 
 //! in- and out-handle of each point, relative to it. auto-handles are resolved
@@ -72,5 +81,8 @@ float curve_length(const baked_curve_t &baked);
 
 //! position and direction at 'distance' along the curve, clamped to [0, length]
 curve_sample_t sample_curve(const baked_curve_t &baked, float distance);
+
+//! distance along the curve of the curve-point closest to 'point'
+float closest_distance(const baked_curve_t &baked, const glm::vec3 &point);
 
 }// namespace vierkant
