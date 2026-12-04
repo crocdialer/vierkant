@@ -1932,8 +1932,13 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
         ImGui::SameLine();
         if(ImGui::TreeNodeEx(&phys_cmp, ImGuiTreeNodeFlags_DefaultOpen, "mass: %.2f", phys_cmp.mass))
         {
-            strcpy(text_buf, phys_cmp.body_id.str().c_str());
-            ImGui::InputText("body-id", text_buf, sizeof(text_buf), ImGuiInputTextFlags_ReadOnly);
+            // constraints reference bodies by object-id
+            if(const auto *id_cmp = object->get_component_ptr<vierkant::id_component_t>())
+            {
+                strcpy(text_buf, id_cmp->id.str().c_str());
+                ImGui::InputText("object-id", text_buf, sizeof(text_buf), ImGuiInputTextFlags_ReadOnly);
+            }
+            else if(ImGui::Button("assign object-id")) { object->add_component<vierkant::id_component_t>(); }
 
             bool change = false;
 
@@ -2103,7 +2108,8 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
                         constraint_cmp ? constraint_cmp : &object->add_component<vierkant::constraint_component_t>();
                 assert(constraint_cmp);
                 auto &new_constraint = constraint_cmp->body_constraints.emplace_back();
-                new_constraint.body_id1 = phys_cmp.body_id;
+                const auto *id_cmp = object->get_component_ptr<vierkant::id_component_t>();
+                new_constraint.body_id1 = id_cmp ? id_cmp->id : object->add_component<vierkant::id_component_t>().id;
             }
 
             if(constraint_cmp)
@@ -2146,7 +2152,7 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object)
 
                         if(ImGui::InputText("body_id2", text_buf, sizeof(text_buf)))
                         {
-                            body_constraint.body_id2 = vierkant::BodyId::from_string(text_buf);
+                            body_constraint.body_id2 = vierkant::ObjectId::from_string(text_buf);
                             change = true;
                         }
 

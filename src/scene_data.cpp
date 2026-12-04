@@ -293,9 +293,9 @@ std::vector<scene_objects_t> create_scene_objects(const vierkant::Scene &scene,
                 {
                     const auto &children = root_it->second->children;
 
-                    // clone into this instance-slot. deriving new body-ids from a stable per-slot seed
-                    // keeps them constant across reloads, so constraints referencing this sub-scene's
-                    // bodies (incl. from the enclosing scene) keep resolving after save/load.
+                    // clone into this instance-slot. deriving new object-ids from a stable per-slot seed
+                    // keeps them constant across reloads, so references into this sub-scene
+                    // (incl. from the enclosing scene) keep resolving after save/load.
                     const std::string instance_seed = containing_key + "/" + std::to_string(j);
                     for(auto clones = vierkant::clone_objects(*scene.object_store(), {children.begin(), children.end()},
                                                               instance_seed);

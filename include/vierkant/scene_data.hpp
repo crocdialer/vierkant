@@ -149,8 +149,8 @@ struct scene_objects_t
  * @brief   create_scene_objects creates objects for a scene and its sub-scenes.
  *
  * each root gets a subscene_component_t with its scene_id. a node with a scene_id gets clones of that
- * sub-scene's objects. their body-ids come from the seed "root/<node index>" in sources[0], and
- * "<scene id>/<node index>" in a sub-scene, so constraints keep resolving after a reload.
+ * sub-scene's objects. their object-ids come from the seed "root/<node index>" in sources[0], and
+ * "<scene id>/<node index>" in a sub-scene, so references keep resolving after a reload.
  * a node with a mesh-id that is not in 'meshes' becomes a plain object.
  *
  * @param   scene   used to create the objects

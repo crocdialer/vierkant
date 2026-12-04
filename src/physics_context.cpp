@@ -158,13 +158,6 @@ glm::mat3 local_frame(const glm::vec3 &direction)
     return {tangentX, tangentY, direction};
 }
 
-//! helper struct to group/lookup body-ids
-struct body_id_struct_t
-{
-    vierkant::BodyId body_id = vierkant::BodyId::nil();
-    JPH::BodyID jolt_body_id;
-};
-
 // Callback for asserts, connect this to your own assert handler if you have one
 [[maybe_unused]] bool AssertFailedImpl(const char *inExpression, const char *inMessage, const char *inFile,
                                        uint32_t inLine)
@@ -434,7 +427,7 @@ class BodyInterfaceImpl : public vierkant::PhysicsContext::BodyInterface
 {
 public:
     BodyInterfaceImpl(JPH::BodyInterface &jolt_body_interface,
-                      const std::unordered_map<uint32_t, body_id_struct_t> &body_id_map)
+                      const std::unordered_map<uint32_t, JPH::BodyID> &body_id_map)
         : m_jolt_body_interface(jolt_body_interface), m_body_id_map(body_id_map)
     {}
 
@@ -537,8 +530,7 @@ public:
 private:
     [[nodiscard]] inline std::optional<JPH::BodyID> get_body_id(uint32_t objectId) const
     {
-        auto it = m_body_id_map.find(objectId);
-        if(it != m_body_id_map.end()) { return it->second.jolt_body_id; }
+        if(const auto it = m_body_id_map.find(objectId); it != m_body_id_map.end()) { return it->second; }
         return {};
     }
 
@@ -546,7 +538,7 @@ private:
     JPH::BodyInterface &m_jolt_body_interface;
     JPH::ObjectLayerFilter m_object_layer_filter;
     JPH::BroadPhaseLayerFilter m_broad_phase_layer_filter;
-    const std::unordered_map<uint32_t, body_id_struct_t> &m_body_id_map;
+    const std::unordered_map<uint32_t, JPH::BodyID> &m_body_id_map;
 };
 
 class JoltContext : public JPH::BodyActivationListener, public JPH::ContactListener, public JPH::SoftBodyContactListener
@@ -762,8 +754,7 @@ public:
     std::unordered_set<uint32_t> dirty_contraint_objects;
 
     //! lookup of body-ids
-    std::unordered_map<uint32_t, body_id_struct_t> body_id_map;
-    std::unordered_map<vierkant::BodyId, uint32_t> body_id_rev_map;
+    std::unordered_map<uint32_t, JPH::BodyID> body_id_map;
 
     //! character storage. their bodies are additionally tracked in body_id_map.
     std::unordered_map<uint32_t, JPH::Ref<JPH::Character>> characters;
@@ -1067,8 +1058,7 @@ bool PhysicsContext::add_object(uint32_t objectId, const vierkant::transform_t &
                                 ? m_engine->jolt.create_character(objectId, transform, cmp, mass, shape_result.Get())
                                 : body_interface.CreateAndAddBody(body_create_info, JPH::EActivation::Activate);
                 body_interface.SetUserData(jolt_bodyId, objectId);
-                m_engine->jolt.body_id_map[objectId] = {cmp.body_id, jolt_bodyId};
-                m_engine->jolt.body_id_rev_map[cmp.body_id] = objectId;
+                m_engine->jolt.body_id_map[objectId] = jolt_bodyId;
                 spdlog::trace("PhysicsContext::add_object: obj: {} / body {}", objectId, jolt_bodyId.GetIndex());
                 return !jolt_bodyId.IsInvalid();
             }
@@ -1083,10 +1073,9 @@ void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_co
     remove_constraints(objectId);
 
     std::unique_lock lock(m_engine->jolt.mutex);
-    auto it = m_engine->jolt.body_id_map.find(objectId);
-    if(it != m_engine->jolt.body_id_map.end())
+    if(const auto it = m_engine->jolt.body_id_map.find(objectId); it != m_engine->jolt.body_id_map.end())
     {
-        spdlog::trace("PhysicsContext::remove_object: obj: {} / body {}", objectId, it->second.jolt_body_id.GetIndex());
+        spdlog::trace("PhysicsContext::remove_object: obj: {} / body {}", objectId, it->second.GetIndex());
         auto &body_interface = m_engine->jolt.physics_system.GetBodyInterface();
 
         // characters own their body, its destruction is handled by JPH::Character's destructor
@@ -1098,11 +1087,10 @@ void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_co
         }
         else
         {
-            body_interface.RemoveBody(it->second.jolt_body_id);
-            body_interface.DestroyBody(it->second.jolt_body_id);
+            body_interface.RemoveBody(it->second);
+            body_interface.DestroyBody(it->second);
         }
 
-        m_engine->jolt.body_id_rev_map.erase(it->second.body_id);
         m_engine->jolt.body_id_map.erase(it);
         m_engine->jolt.callback_map.erase(objectId);
 
@@ -1156,7 +1144,8 @@ PhysicsContext::debug_draw_result_t PhysicsContext::debug_render() const
             m_engine->jolt.debug_render->colors, m_engine->jolt.debug_render->triangle_meshes};
 }
 
-bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constraint_component_t &constraint_cmp)
+bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constraint_component_t &constraint_cmp,
+                                     const resolve_fn_t &resolve)
 {
     // search existing constraints
     remove_constraints(objectId);
@@ -1166,11 +1155,12 @@ bool PhysicsContext::add_constraints(uint32_t objectId, const vierkant::constrai
 
     for(const auto &constraint: constraint_cmp.body_constraints)
     {
-        uint32_t obj_id1 = 0, obj_id2 = 0;
-        auto it1 = m_engine->jolt.body_id_rev_map.find(constraint.body_id1);
-        auto it2 = m_engine->jolt.body_id_rev_map.find(constraint.body_id2);
-        if(it1 != m_engine->jolt.body_id_rev_map.end()) { obj_id1 = it1->second; }
-        if(it2 != m_engine->jolt.body_id_rev_map.end()) { obj_id2 = it2->second; }
+        // 0 for an unknown object, or one without a body
+        auto body_object = [this, &resolve](const vierkant::ObjectId &id) -> uint32_t {
+            auto obj_id = id ? resolve(id) : std::nullopt;
+            return obj_id && m_engine->jolt.body_id_map.contains(*obj_id) ? *obj_id : 0;
+        };
+        uint32_t obj_id1 = body_object(constraint.body_id1), obj_id2 = body_object(constraint.body_id2);
 
         if(obj_id1 || obj_id2)
         {
@@ -1356,8 +1346,8 @@ vierkant::ConstraintId PhysicsContext::create_constraint(const constraint::const
                 auto body_it1 = m_engine->jolt.body_id_map.find(objectId1);
                 auto body_it2 = m_engine->jolt.body_id_map.find(objectId2);
 
-                if(body_it1 != m_engine->jolt.body_id_map.end()) { body1 = body_it1->second.jolt_body_id; }
-                if(body_it2 != m_engine->jolt.body_id_map.end()) { body2 = body_it2->second.jolt_body_id; }
+                if(body_it1 != m_engine->jolt.body_id_map.end()) { body1 = body_it1->second; }
+                if(body_it2 != m_engine->jolt.body_id_map.end()) { body2 = body_it2->second; }
 
                 if constexpr(std::is_same_v<T, constraint::point_t>)
                 {
@@ -1576,17 +1566,10 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
                                                  const std::set<vierkant::Object3DPtr> &objects,
                                                  const std::optional<std::string> &instance_seed)
 {
-    std::unordered_map<vierkant::BodyId, vierkant::BodyId> body_id_map = {
-            {vierkant::BodyId::nil(), vierkant::BodyId::nil()}};
-
-    // derive a new body-id for a cloned body. with an instance-seed the result is deterministic
-    // (stable across reloads), so persisted constraints referencing sub-scene bodies keep resolving;
+    // derive a new object-id for a clone. with an instance-seed the result is deterministic
+    // (stable across reloads), so persisted references into sub-scenes keep resolving;
     // without a seed a fresh random id is used (a genuinely new object, e.g. copy/paste).
-    auto make_body_id = [&instance_seed](const vierkant::BodyId &orig) {
-        return instance_seed ? vierkant::BodyId::from_name(*instance_seed + orig.str()) : vierkant::BodyId::random();
-    };
-
-    // same rule for persistent object-ids. the mapping is kept, to remap references in the 2nd pass
+    // the mapping is kept, to remap references in the 2nd pass
     std::unordered_map<vierkant::ObjectId, vierkant::ObjectId> object_id_map;
     auto make_object_id = [&instance_seed, &object_id_map](const vierkant::ObjectId &orig) {
         auto ret = instance_seed ? vierkant::ObjectId::from_name(*instance_seed + orig.str())
@@ -1595,29 +1578,24 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         return ret;
     };
 
-    auto remap_id = [&body_id_map](vierkant::BodyId &body_id) {
-        if(auto it = body_id_map.find(body_id); it != body_id_map.end()) { body_id = it->second; }
+    auto remap_id = [&object_id_map](vierkant::ObjectId &id) {
+        if(auto it = object_id_map.find(id); id && it != object_id_map.end()) { id = it->second; }
     };
 
     std::vector<vierkant::Object3DPtr> clones;
     clones.reserve(objects.size());
 
-    // 1st pass, generate clones + new body-ids and init map
+    // 1st pass, generate clones + new object-ids and init map
     for(const auto &obj: objects)
     {
         auto cloned_obj = object_store.clone(obj.get());
         clones.push_back(cloned_obj);
 
         vierkant::LambdaVisitor visitor;
-        visitor.traverse(*cloned_obj, [&body_id_map, &make_body_id, &make_object_id](auto &obj) -> bool {
+        visitor.traverse(*cloned_obj, [&make_object_id](auto &obj) -> bool {
             if(auto *phy_cmp_ptr = obj.template get_component_ptr<vierkant::physics_component_t>())
             {
                 phy_cmp_ptr->mode = vierkant::physics_component_t::INACTIVE;
-
-                // assign new body id
-                auto new_body_id = make_body_id(phy_cmp_ptr->body_id);
-                body_id_map[phy_cmp_ptr->body_id] = new_body_id;
-                phy_cmp_ptr->body_id = new_body_id;
             }
             if(auto *id_cmp = obj.template get_component_ptr<vierkant::id_component_t>())
             {
@@ -1627,11 +1605,11 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         });
     }
 
-    // 2nd pass: adjust body-ids in constraints, and object-ids in references
+    // 2nd pass: adjust object-ids in constraints and look-at targets
     for(const auto &cloned_obj: clones)
     {
         vierkant::LambdaVisitor visitor;
-        visitor.traverse(*cloned_obj, [&remap_id, &object_id_map](auto &obj) -> bool {
+        visitor.traverse(*cloned_obj, [&remap_id](auto &obj) -> bool {
             // remap body-ids for constraints
             if(auto *constraint_cmp = obj.template get_component_ptr<vierkant::constraint_component_t>())
             {
@@ -1645,10 +1623,7 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
             // a target inside the cloned set follows the clone
             if(auto *look_at_cmp = obj.template get_component_ptr<vierkant::look_at_component_t>())
             {
-                if(auto it = object_id_map.find(look_at_cmp->target); it != object_id_map.end())
-                {
-                    look_at_cmp->target = it->second;
-                }
+                remap_id(look_at_cmp->target);
             }
             return true;
         });
@@ -1827,7 +1802,11 @@ void PhysicsScene::update(double time_delta)
            phys_cmp && constraint_cmp && phys_cmp->mode == physics_component_t::CONSTRAINT_UPDATE)
         {
             phys_cmp->mode = physics_component_t::ACTIVE;
-            m_context.add_constraints(obj->id(), *constraint_cmp);
+            m_context.add_constraints(obj->id(), *constraint_cmp,
+                                      [this](const vierkant::ObjectId &id) -> std::optional<uint32_t> {
+                                          auto *target = object_by_id(id);
+                                          return target ? std::optional(target->id()) : std::nullopt;
+                                      });
         }
     }
 

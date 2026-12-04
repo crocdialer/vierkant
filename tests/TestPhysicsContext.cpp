@@ -664,74 +664,114 @@ TEST(PhysicsContext, fixed_timestep_is_framerate_independent)
     EXPECT_NEAR(drop_box(fixed_timestep, 64), drop_box(4.0 * fixed_timestep, 16), 1.e-4f);
 }
 
+TEST(PhysicsContext, constraint_by_object_id)
+{
+    // a box hangs from a static anchor, linked by object-id. returns the box's height after one second
+    auto drop = [](bool link) {
+        std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+        auto scene = vierkant::PhysicsScene::create(object_store);
+        const auto shape = collision::box_t{.half_extents = glm::vec3(.5f)};
+
+        auto anchor = object_store->create_object();
+        anchor->set_transform({.translation = {0.f, 5.f, 0.f}});
+        anchor->add_component<vierkant::physics_component_t>({.shape = shape});
+        const auto anchor_id = anchor->add_component<vierkant::id_component_t>().id;
+
+        auto box = object_store->create_object();
+        box->set_transform({.translation = {0.f, 3.f, 0.f}});
+        box->add_component<vierkant::physics_component_t>({.shape = shape, .mass = 1.f});
+        const auto box_id = box->add_component<vierkant::id_component_t>().id;
+
+        if(link)
+        {
+            vierkant::constraint_component_t constraint_cmp = {};
+            constraint_cmp.body_constraints = {
+                    {constraint::point_t{.point1 = {0.f, 1.f, 0.f}, .point2 = {0.f, -1.f, 0.f}}, box_id, anchor_id}};
+            box->add_component(constraint_cmp);
+        }
+        scene->add_object(anchor);
+        scene->add_object(box);
+
+        for(uint32_t i = 0; i < 60; ++i) { scene->update(1.0 / 60.0); }
+        return box->global_transform().translation.y;
+    };
+    EXPECT_NEAR(drop(true), 3.f, .05f);
+
+    // control: without the link it falls
+    EXPECT_LT(drop(false), 0.f);
+}
+
 TEST(PhysicsContext, clone_objects)
 {
     std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
 
     // two bodies, constrained to each other and to a body outside the cloned set
-    const auto outside_id = vierkant::BodyId::random();
+    const auto outside_id = vierkant::ObjectId::random();
     auto a = object_store->create_object();
     auto b = object_store->create_object();
-    const auto id_a = a->add_component<vierkant::physics_component_t>({.mode = physics_component_t::ACTIVE}).body_id;
-    const auto id_b = b->add_component<vierkant::physics_component_t>().body_id;
-    const auto object_id_a = a->add_component<vierkant::id_component_t>().id;
+    a->add_component<vierkant::physics_component_t>({.mode = physics_component_t::ACTIVE});
+    b->add_component<vierkant::physics_component_t>();
+    const auto id_a = a->add_component<vierkant::id_component_t>().id;
+    const auto id_b = b->add_component<vierkant::id_component_t>().id;
 
     vierkant::constraint_component_t constraint_cmp = {};
     constraint_cmp.body_constraints = {{constraint::point_t{}, id_a, id_b}, {constraint::point_t{}, id_a, outside_id}};
     a->add_component(constraint_cmp);
 
-    const std::set<vierkant::Object3DPtr> objects = {a, b};
+    // a body without an object-id
+    auto c = object_store->create_object();
+    c->add_component<vierkant::physics_component_t>();
+
+    const std::set<vierkant::Object3DPtr> objects = {a, b, c};
     auto clones = vierkant::clone_objects(*object_store, objects);
-    ASSERT_EQ(clones.size(), 2);
+    ASSERT_EQ(clones.size(), 3);
 
     // clones follow the set's order
-    auto *clone_a = (*objects.begin() == a ? clones[0] : clones[1]).get();
-    auto *clone_b = (*objects.begin() == a ? clones[1] : clones[0]).get();
-    const auto &clone_phys_a = clone_a->get_component<vierkant::physics_component_t>();
-    const auto &clone_phys_b = clone_b->get_component<vierkant::physics_component_t>();
+    auto clone_of = [&](const vierkant::Object3DPtr &obj) {
+        return clones[std::distance(objects.begin(), objects.find(obj))].get();
+    };
+    auto *clone_a = clone_of(a), *clone_b = clone_of(b), *clone_c = clone_of(c);
+    const auto clone_id_a = clone_a->get_component<vierkant::id_component_t>().id;
+    const auto clone_id_b = clone_b->get_component<vierkant::id_component_t>().id;
 
-    // fresh body-ids, reset mode
-    EXPECT_NE(clone_phys_a.body_id, id_a);
-    EXPECT_NE(clone_phys_b.body_id, id_b);
-    EXPECT_NE(clone_phys_a.body_id, clone_phys_b.body_id);
-    EXPECT_EQ(clone_phys_a.mode, vierkant::physics_component_t::INACTIVE);
+    // fresh object-ids, reset mode
+    EXPECT_NE(clone_id_a, id_a);
+    EXPECT_NE(clone_id_b, id_b);
+    EXPECT_NE(clone_id_a, clone_id_b);
+    EXPECT_EQ(clone_a->get_component<vierkant::physics_component_t>().mode, vierkant::physics_component_t::INACTIVE);
 
-    // a fresh object-id, only where the original had one
-    ASSERT_TRUE(clone_a->has_component<vierkant::id_component_t>());
-    EXPECT_NE(clone_a->get_component<vierkant::id_component_t>().id, object_id_a);
-    EXPECT_FALSE(clone_b->has_component<vierkant::id_component_t>());
+    // an object-id only where the original had one
+    EXPECT_FALSE(clone_c->has_component<vierkant::id_component_t>());
 
     // constraints inside the set follow the clones, the outside reference is kept
     const auto &cloned_constraints = clone_a->get_component<vierkant::constraint_component_t>().body_constraints;
     ASSERT_EQ(cloned_constraints.size(), 2);
-    EXPECT_EQ(cloned_constraints[0].body_id1, clone_phys_a.body_id);
-    EXPECT_EQ(cloned_constraints[0].body_id2, clone_phys_b.body_id);
-    EXPECT_EQ(cloned_constraints[1].body_id1, clone_phys_a.body_id);
+    EXPECT_EQ(cloned_constraints[0].body_id1, clone_id_a);
+    EXPECT_EQ(cloned_constraints[0].body_id2, clone_id_b);
+    EXPECT_EQ(cloned_constraints[1].body_id1, clone_id_a);
     EXPECT_EQ(cloned_constraints[1].body_id2, outside_id);
 
     // originals are untouched
-    EXPECT_EQ(a->get_component<vierkant::physics_component_t>().body_id, id_a);
+    EXPECT_EQ(a->get_component<vierkant::id_component_t>().id, id_a);
     EXPECT_EQ(a->get_component<vierkant::constraint_component_t>().body_constraints[0].body_id2, id_b);
 
     // a look-at target inside the cloned set follows the clone, one outside is kept
-    b->add_component<vierkant::look_at_component_t>({.target = object_id_a});
-    auto clones_ab = vierkant::clone_objects(*object_store, objects);
-    auto *clone_a2 = (*objects.begin() == a ? clones_ab[0] : clones_ab[1]).get();
-    auto *clone_b2 = (*objects.begin() == a ? clones_ab[1] : clones_ab[0]).get();
+    b->add_component<vierkant::look_at_component_t>({.target = id_a});
+    const std::set<vierkant::Object3DPtr> ab = {a, b};
+    auto clones_ab = vierkant::clone_objects(*object_store, ab);
+    auto *clone_a2 = clones_ab[std::distance(ab.begin(), ab.find(a))].get();
+    auto *clone_b2 = clones_ab[std::distance(ab.begin(), ab.find(b))].get();
     EXPECT_EQ(clone_b2->get_component<vierkant::look_at_component_t>().target,
               clone_a2->get_component<vierkant::id_component_t>().id);
     auto clones_b = vierkant::clone_objects(*object_store, {b});
-    EXPECT_EQ(clones_b[0]->get_component<vierkant::look_at_component_t>().target, object_id_a);
+    EXPECT_EQ(clones_b[0]->get_component<vierkant::look_at_component_t>().target, id_a);
 
     // a seed derives the same ids on every call
     auto seeded_1 = vierkant::clone_objects(*object_store, {a}, "seed");
     auto seeded_2 = vierkant::clone_objects(*object_store, {a}, "seed");
-    EXPECT_EQ(seeded_1[0]->get_component<vierkant::physics_component_t>().body_id,
-              seeded_2[0]->get_component<vierkant::physics_component_t>().body_id);
-    EXPECT_NE(seeded_1[0]->get_component<vierkant::physics_component_t>().body_id, id_a);
     EXPECT_EQ(seeded_1[0]->get_component<vierkant::id_component_t>().id,
               seeded_2[0]->get_component<vierkant::id_component_t>().id);
-    EXPECT_NE(seeded_1[0]->get_component<vierkant::id_component_t>().id, object_id_a);
+    EXPECT_NE(seeded_1[0]->get_component<vierkant::id_component_t>().id, id_a);
 }
 
 TEST(PhysicsContext, lifetime_releases_body)
@@ -768,22 +808,23 @@ TEST(PhysicsContext, emitter_spawns_bodies)
     tmpl->enabled = false;
     tmpl->add_component<vierkant::physics_component_t>(
             {.shape = collision::box_t{.half_extents = glm::vec3(.5f)}, .mass = 1.f});
+    const auto tmpl_id = tmpl->add_component<vierkant::id_component_t>().id;
     emitter->add_child(tmpl);
     scene->add_object(emitter);
 
     emitter->get_component<vierkant::emitter_component_t>().emit();
     scene->update(1.0 / 60.0);
 
-    // clones get bodies in the same frame, with distinct body-ids. the disabled template has none.
-    std::set<vierkant::BodyId> body_ids;
+    // clones get bodies in the same frame, with distinct object-ids. the disabled template has none.
+    std::set<vierkant::ObjectId> object_ids;
     for(const auto &obj: scene->root()->children)
     {
         if(obj == emitter) { continue; }
         EXPECT_TRUE(context.contains(obj->id()));
-        body_ids.insert(obj->get_component<vierkant::physics_component_t>().body_id);
+        object_ids.insert(obj->get_component<vierkant::id_component_t>().id);
     }
-    EXPECT_EQ(body_ids.size(), 3);
-    EXPECT_FALSE(body_ids.contains(tmpl->get_component<vierkant::physics_component_t>().body_id));
+    EXPECT_EQ(object_ids.size(), 3);
+    EXPECT_FALSE(object_ids.contains(tmpl_id));
     EXPECT_FALSE(context.contains(tmpl->id()));
 }
 

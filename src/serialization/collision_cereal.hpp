@@ -153,10 +153,9 @@ void serialize(Archive &archive, vierkant::character_t &c)
 template<class Archive>
 void serialize(Archive &archive, vierkant::physics_component_t &c)
 {
-    archive(cereal::make_optional_nvp("body_id", c.body_id), cereal::make_nvp("shape", c.shape),
-            cereal::make_optional_nvp("shape_transform", c.shape_transform), cereal::make_nvp("mass", c.mass),
-            cereal::make_nvp("friction", c.friction), cereal::make_nvp("restitution", c.restitution),
-            cereal::make_nvp("linear_damping", c.linear_damping),
+    archive(cereal::make_nvp("shape", c.shape), cereal::make_optional_nvp("shape_transform", c.shape_transform),
+            cereal::make_nvp("mass", c.mass), cereal::make_nvp("friction", c.friction),
+            cereal::make_nvp("restitution", c.restitution), cereal::make_nvp("linear_damping", c.linear_damping),
             cereal::make_nvp("angular_damping", c.angular_damping),
             cereal::make_optional_nvp("linear_velocity", c.linear_velocity),
             cereal::make_optional_nvp("angular_velocity", c.angular_velocity),
