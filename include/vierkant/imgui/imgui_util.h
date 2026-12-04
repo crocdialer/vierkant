@@ -7,6 +7,7 @@
 #include <vierkant/Image.hpp>
 #include <vierkant/SceneRenderer.hpp>
 #include <vierkant/Window.hpp>
+#include <vierkant/curve.hpp>
 #include <vierkant/imgui/imgui_integration.h>
 
 namespace vierkant::gui
@@ -32,8 +33,74 @@ void draw_logger_ui(const std::deque<std::pair<std::string, spdlog::level::level
 
 void draw_images_ui(const std::vector<vierkant::ImagePtr> &images);
 
+//! a point of a curve, or one of its handles
+enum class CurvePart : uint8_t
+{
+    Point = 0,
+    InHandle,
+    OutHandle
+};
+
+//! a selected point or handle of a path
+struct curve_selection_t
+{
+    //! object with a path_component_t
+    vierkant::Object3DPtr object;
+
+    size_t index = 0;
+    CurvePart part = CurvePart::Point;
+};
+
+/**
+ * @brief   draw_scene_ui draws the scene-tree, the inspector of the selected object and the asset-tabs.
+ *
+ * @param   scene           a provided scene
+ * @param   cam             the camera the scene is viewed through, the cameras-tab can change it
+ * @param   selection       optional object-selection
+ * @param   curve_selection optional point-selection, for the path-inspector
+ */
 void draw_scene_ui(const vierkant::ScenePtr &scene, Object3DPtr &cam,
-                   std::set<vierkant::Object3DPtr> *selection = nullptr);
+                   std::set<vierkant::Object3DPtr> *selection = nullptr,
+                   std::optional<curve_selection_t> *curve_selection = nullptr);
+
+//! a point or handle of a curve on screen
+struct curve_marker_t
+{
+    size_t index = 0;
+    CurvePart part = CurvePart::Point;
+
+    //! screen-position
+    glm::vec2 position = {};
+};
+
+/**
+ * @brief   curve_markers lists the points and handles of a curve on screen. parts behind the camera are left
+ *          out, handles also when their point is. so are the handles that an open curve does not use.
+ *
+ * @param   curve       a provided curve
+ * @param   transform   global transform of the curve's object
+ * @param   camera      the camera the scene is viewed through
+ * @param   screen_size size of the screen in pixels
+ * @return  per point: the point, then its handles
+ */
+std::vector<curve_marker_t> curve_markers(const vierkant::curve_t &curve, const vierkant::transform_t &transform,
+                                          const vierkant::Object3D &camera, const glm::vec2 &screen_size);
+
+//! the marker closest to 'position', if it is within 'radius' pixels
+std::optional<curve_marker_t> pick_curve_marker(const std::vector<curve_marker_t> &markers, const glm::vec2 &position,
+                                                float radius);
+
+//! world-space position of a point or handle, auto-handles resolved
+glm::vec3 curve_part_position(const vierkant::curve_t &curve, const vierkant::transform_t &transform, size_t index,
+                              CurvePart part);
+
+/**
+ * @brief   set_curve_part_position moves a point or handle to a world-space position.
+ *          moving a handle makes its point free, with the handles it had. the other handle turns to the
+ *          opposite direction and keeps its length.
+ */
+void set_curve_part_position(vierkant::curve_t &curve, const vierkant::transform_t &transform, size_t index,
+                             CurvePart part, const glm::vec3 &position);
 
 //! selects the objects a reference can point to
 using object_filter_fn_t = std::function<bool(const vierkant::Object3D &)>;

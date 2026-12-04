@@ -974,3 +974,73 @@ TEST(EditorUI, project_to_screen)
     EXPECT_NEAR(corner->x, 800.f, 1.e-2f);
     EXPECT_NEAR(corner->y, 0.f, 1.e-2f);
 }
+
+TEST(EditorUI, curve_part_position)
+{
+    // the path-object: moved, turned and scaled
+    const transform_t transform = {.translation = {1.f, 2.f, 3.f},
+                                   .rotation = glm::quat(glm::vec3(0.f, .7f, 0.f)),
+                                   .scale = glm::vec3(2.f)};
+    curve_t curve = {.points = {{.position = {0.f, 0.f, 0.f}}, {.position = {1.f, 0.f, -2.f}},
+                                {.position = {3.f, 0.f, -2.f}}}};
+
+    // a point moves to the world-space position
+    const glm::vec3 target = {-4.f, 1.f, 7.f};
+    gui::set_curve_part_position(curve, transform, 0, gui::CurvePart::Point, target);
+    expect_near(gui::curve_part_position(curve, transform, 0, gui::CurvePart::Point), target, 1.e-4f);
+    EXPECT_TRUE(curve.points[0].auto_handles);
+
+    // a handle: the point becomes free, the other handle turns and keeps its length
+    const float in_length = glm::length(curve_handles(curve)[1].first);
+    const glm::vec3 position = curve.points[1].position;
+    const glm::vec3 handle_target = transform * (position + glm::vec3(0.f, 1.f, 0.f));
+    gui::set_curve_part_position(curve, transform, 1, gui::CurvePart::OutHandle, handle_target);
+
+    EXPECT_FALSE(curve.points[1].auto_handles);
+    expect_near(curve.points[1].position, position);
+    expect_near(gui::curve_part_position(curve, transform, 1, gui::CurvePart::OutHandle), handle_target, 1.e-4f);
+    expect_near(curve.points[1].in_handle, glm::vec3(0.f, -in_length, 0.f), 1.e-4f);
+
+    // a handle of length zero leaves the other one alone
+    const glm::vec3 in_handle = curve.points[1].in_handle;
+    gui::set_curve_part_position(curve, transform, 1, gui::CurvePart::OutHandle, transform * position);
+    expect_near(curve.points[1].out_handle, glm::vec3(0.f), 1.e-4f);
+    expect_near(curve.points[1].in_handle, in_handle);
+}
+
+TEST(EditorUI, curve_markers)
+{
+    constexpr glm::vec2 screen = {800.f, 600.f};
+    auto scene = vierkant::Scene::create();
+    auto camera = scene->create_object();
+    camera->set_transform({});
+    camera->add_component<camera_component_t>();
+
+    curve_t curve = {.points = {{.position = {-1.f, 0.f, -5.f}}, {.position = {0.f, .5f, -5.f}},
+                                {.position = {1.f, 0.f, -5.f}}}};
+
+    // open: no in-handle at the start, no out-handle at the end
+    using enum gui::CurvePart;
+    auto markers = gui::curve_markers(curve, {}, *camera, screen);
+    std::vector<std::pair<size_t, gui::CurvePart>> parts;
+    for(const auto &m: markers) { parts.emplace_back(m.index, m.part); }
+    const std::vector<std::pair<size_t, gui::CurvePart>> expected = {
+            {0, Point}, {0, OutHandle}, {1, Point}, {1, InHandle}, {1, OutHandle}, {2, Point}, {2, InHandle}};
+    EXPECT_EQ(parts, expected);
+    EXPECT_EQ(markers[2].position, *gui::project_to_screen({0.f, .5f, -5.f}, *camera, screen));
+
+    // closed: all handles
+    curve.closed = true;
+    EXPECT_EQ(gui::curve_markers(curve, {}, *camera, screen).size(), 9);
+
+    // a point behind the camera hides its handles too, also one in front of the camera
+    curve.points[0] = {.position = {0.f, 0.f, 5.f}, .out_handle = {0.f, 0.f, -20.f}, .auto_handles = false};
+    ASSERT_TRUE(gui::project_to_screen(curve.points[0].position + curve.points[0].out_handle, *camera, screen));
+    for(const auto &m: gui::curve_markers(curve, {}, *camera, screen)) { EXPECT_NE(m.index, 0); }
+
+    // picking: the closest marker within the radius
+    const std::vector<gui::curve_marker_t> some = {{0, Point, {100.f, 100.f}}, {1, InHandle, {110.f, 100.f}}};
+    EXPECT_EQ(gui::pick_curve_marker(some, {107.f, 100.f}, 8.f)->index, 1);
+    EXPECT_EQ(gui::pick_curve_marker(some, {102.f, 100.f}, 8.f)->index, 0);
+    EXPECT_FALSE(gui::pick_curve_marker(some, {100.f, 120.f}, 8.f));
+}
