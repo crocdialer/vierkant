@@ -378,6 +378,7 @@ TEST(Scene, component_list_serialization)
     };
 
     const auto light_id = LightId::random();
+    const auto object_id = ObjectId::random();
     component_list_t list;
     list.entries = {animation_component_t{.index = 2},
                     physics_component_t{.mass = 3.f},
@@ -385,7 +386,8 @@ TEST(Scene, component_list_serialization)
                     camera_component_t{.projection = camera_component_t::ORTHO},
                     lightsource_component_t{.light_id = light_id},
                     emitter_component_t{.rate = 4.0},
-                    lifetime_component_t{.remaining = 2.5}};
+                    lifetime_component_t{.remaining = 2.5},
+                    id_component_t{.id = object_id}};
 
     // one object, keyed by component-id
     const std::string json = write(list);
@@ -395,7 +397,11 @@ TEST(Scene, component_list_serialization)
     std::vector<std::string> keys;
     for(const auto &m: doc["cmp"].GetObject()) { keys.emplace_back(m.name.GetString()); }
     EXPECT_EQ(keys, (std::vector<std::string>{"animation", "physics", "constraint", "camera", "lightsource", "emitter",
-                                              "lifetime"}));
+                                              "lifetime", "id"}));
+
+    // the id is written as a plain string
+    ASSERT_TRUE(doc["cmp"]["id"].IsString());
+    EXPECT_EQ(doc["cmp"]["id"].GetString(), object_id.str());
 
     auto expect_loaded = [&](const component_list_t &loaded) {
         ASSERT_EQ(loaded.entries.size(), list.entries.size());
@@ -410,6 +416,7 @@ TEST(Scene, component_list_serialization)
         EXPECT_EQ(std::get<lightsource_component_t>(loaded.entries[4]).light_id, light_id);
         EXPECT_EQ(std::get<emitter_component_t>(loaded.entries[5]).rate, 4.0);
         EXPECT_EQ(std::get<lifetime_component_t>(loaded.entries[6]).remaining, 2.5);
+        EXPECT_EQ(std::get<id_component_t>(loaded.entries[7]).id, object_id);
         EXPECT_EQ(write(loaded), json);
     };
     expect_loaded(read(json));
@@ -441,6 +448,23 @@ TEST(Scene, component_list_serialization)
     doc.Accept(writer);
     ASSERT_NE(std::string(buffer.GetString()).find("app_array"), std::string::npos);
     expect_loaded(read(buffer.GetString()));
+}
+
+TEST(Scene, object_by_persistent_id)
+{
+    auto scene = vierkant::Scene::create();
+    auto a = scene->create_object(), b = scene->create_object();
+    const auto id_b = b->add_component<id_component_t>().id;
+    scene->add_object(a);
+    a->add_child(b);
+
+    EXPECT_FALSE(id_b.is_nil());
+    EXPECT_EQ(scene->object_by_id(id_b), b.get());
+    EXPECT_EQ(scene->object_by_id(ObjectId::random()), nullptr);
+
+    // gone with its object
+    b->remove_component<id_component_t>();
+    EXPECT_EQ(scene->object_by_id(id_b), nullptr);
 }
 
 TEST(Scene, component_hooks)

@@ -417,6 +417,15 @@ Object3D *Scene::object_by_id(uint32_t object_id) const
     return object_ptr ? *object_ptr : nullptr;
 }
 
+Object3D *Scene::object_by_id(const vierkant::ObjectId &object_id) const
+{
+    for(const auto &[entity, id_cmp, object]: registry()->view<id_component_t, Object3D *>().each())
+    {
+        if(id_cmp.id == object_id) { return object; }
+    }
+    return nullptr;
+}
+
 std::vector<Object3D *> Scene::objects_by_name(const std::string_view &name) const
 {
     std::vector<Object3D *> ret;

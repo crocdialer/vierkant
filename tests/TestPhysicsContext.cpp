@@ -674,6 +674,7 @@ TEST(PhysicsContext, clone_objects)
     auto b = object_store->create_object();
     const auto id_a = a->add_component<vierkant::physics_component_t>({.mode = physics_component_t::ACTIVE}).body_id;
     const auto id_b = b->add_component<vierkant::physics_component_t>().body_id;
+    const auto object_id_a = a->add_component<vierkant::id_component_t>().id;
 
     vierkant::constraint_component_t constraint_cmp = {};
     constraint_cmp.body_constraints = {{constraint::point_t{}, id_a, id_b}, {constraint::point_t{}, id_a, outside_id}};
@@ -695,6 +696,11 @@ TEST(PhysicsContext, clone_objects)
     EXPECT_NE(clone_phys_a.body_id, clone_phys_b.body_id);
     EXPECT_EQ(clone_phys_a.mode, vierkant::physics_component_t::INACTIVE);
 
+    // a fresh object-id, only where the original had one
+    ASSERT_TRUE(clone_a->has_component<vierkant::id_component_t>());
+    EXPECT_NE(clone_a->get_component<vierkant::id_component_t>().id, object_id_a);
+    EXPECT_FALSE(clone_b->has_component<vierkant::id_component_t>());
+
     // constraints inside the set follow the clones, the outside reference is kept
     const auto &cloned_constraints = clone_a->get_component<vierkant::constraint_component_t>().body_constraints;
     ASSERT_EQ(cloned_constraints.size(), 2);
@@ -713,6 +719,9 @@ TEST(PhysicsContext, clone_objects)
     EXPECT_EQ(seeded_1[0]->get_component<vierkant::physics_component_t>().body_id,
               seeded_2[0]->get_component<vierkant::physics_component_t>().body_id);
     EXPECT_NE(seeded_1[0]->get_component<vierkant::physics_component_t>().body_id, id_a);
+    EXPECT_EQ(seeded_1[0]->get_component<vierkant::id_component_t>().id,
+              seeded_2[0]->get_component<vierkant::id_component_t>().id);
+    EXPECT_NE(seeded_1[0]->get_component<vierkant::id_component_t>().id, object_id_a);
 }
 
 TEST(PhysicsContext, lifetime_releases_body)

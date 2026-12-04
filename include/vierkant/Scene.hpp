@@ -107,6 +107,9 @@ public:
      */
     [[nodiscard]] Object3D *object_by_id(uint32_t object_id) const;
 
+    //! finds an object by its persistent id, see id_component_t. nullptr if nothing was found
+    [[nodiscard]] Object3D *object_by_id(const vierkant::ObjectId &object_id) const;
+
     [[nodiscard]] std::vector<Object3D *> objects_by_name(const std::string_view &name) const;
 
     [[nodiscard]] Object3D *any_object_by_name(const std::string_view &name) const;

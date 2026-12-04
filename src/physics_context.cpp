@@ -1586,6 +1586,12 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         return instance_seed ? vierkant::BodyId::from_name(*instance_seed + orig.str()) : vierkant::BodyId::random();
     };
 
+    // same rule for persistent object-ids
+    auto make_object_id = [&instance_seed](const vierkant::ObjectId &orig) {
+        return instance_seed ? vierkant::ObjectId::from_name(*instance_seed + orig.str())
+                             : vierkant::ObjectId::random();
+    };
+
     auto remap_id = [&body_id_map](vierkant::BodyId &body_id) {
         if(auto it = body_id_map.find(body_id); it != body_id_map.end()) { body_id = it->second; }
     };
@@ -1600,7 +1606,7 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
         clones.push_back(cloned_obj);
 
         vierkant::LambdaVisitor visitor;
-        visitor.traverse(*cloned_obj, [&body_id_map, &make_body_id](auto &obj) -> bool {
+        visitor.traverse(*cloned_obj, [&body_id_map, &make_body_id, &make_object_id](auto &obj) -> bool {
             if(auto *phy_cmp_ptr = obj.template get_component_ptr<vierkant::physics_component_t>())
             {
                 phy_cmp_ptr->mode = vierkant::physics_component_t::INACTIVE;
@@ -1609,6 +1615,10 @@ std::vector<vierkant::Object3DPtr> clone_objects(vierkant::ObjectStore &object_s
                 auto new_body_id = make_body_id(phy_cmp_ptr->body_id);
                 body_id_map[phy_cmp_ptr->body_id] = new_body_id;
                 phy_cmp_ptr->body_id = new_body_id;
+            }
+            if(auto *id_cmp = obj.template get_component_ptr<vierkant::id_component_t>())
+            {
+                id_cmp->id = make_object_id(id_cmp->id);
             }
             return true;
         });

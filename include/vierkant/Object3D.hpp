@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <crocore/NamedUUID.hpp>
 #include <crocore/crocore.hpp>
 #include <crocore/fixed_size_free_list.h>
 #include <entt/entity/registry.hpp>
@@ -82,6 +83,16 @@ struct timer_component_t
     duration_t duration, total;
     timer_fn_t timer_fn;
     bool repeat = false;
+};
+
+DEFINE_NAMED_UUID(ObjectId)
+
+//! persistent object-id, added once another object references this one
+struct id_component_t
+{
+    VIERKANT_ENABLE_AS_COMPONENT();
+
+    vierkant::ObjectId id;
 };
 
 //! removes its object from the scene, once 'remaining' reaches zero. only counts down while enabled.

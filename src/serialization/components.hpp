@@ -277,6 +277,14 @@ void serialize(Archive &archive, vierkant::lifetime_component_t &lifetime_cmp)
 }
 
 template<class Archive>
+std::string save_minimal(Archive const &, const vierkant::id_component_t &id_cmp)
+{ return id_cmp.id.str(); }
+
+template<class Archive>
+void load_minimal(Archive const &, vierkant::id_component_t &id_cmp, const std::string &uuid_str)
+{ id_cmp.id = vierkant::ObjectId::from_string(uuid_str); }
+
+template<class Archive>
 void serialize(Archive &archive, vierkant::emitter_component_t &emitter_cmp)
 {
     archive(cereal::make_nvp("rate", emitter_cmp.rate), cereal::make_nvp("burst", emitter_cmp.burst),
