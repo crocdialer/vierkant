@@ -511,15 +511,13 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
     grid_params.ortho = ortho;
     grid_params.axis = show_axis;
 
-    // extent that determines the grid-level, in units of spacing
-    float extent = 0.f;
+    // extent that determines the grid-level, in units of spacing.
+    // cells of the finest level fade out between 60 and 6 pixels, at unit distance (ortho) or at the fade-center
+    float extent = 600.f * 2.f / (std::abs(projection[1][1]) * renderer.viewport.height);
     glm::vec3 eye = grid_params.view_inverse[3], backward = grid_params.view_inverse[2];
 
     if(ortho)
     {
-        // cells of the finest level fade out between 60 and 6 pixels
-        extent = 600.f * 2.f / (std::abs(projection[0][0]) * renderer.viewport.width);
-
         // linear depth, the bias only covers rounding
         grid_params.depth_scale = 1.f + std::numeric_limits<float>::epsilon();
 
@@ -539,10 +537,11 @@ void DrawContext::draw_grid(vierkant::Rasterizer &renderer, const glm::vec4 &col
     else
     {
         // height above the plane, up to twice as much for flat angles
-        extent = std::abs(eye.y) * (2.f - std::abs(backward.y));
+        float dist = std::abs(eye.y) * (2.f - std::abs(backward.y));
+        extent *= dist;
 
         // plane-coordinates mirror x, see utils::local_frame in shader
-        glm::vec3 center = eye - extent * backward;
+        glm::vec3 center = eye - dist * backward;
         grid_params.fade_center = {-center.x, center.z};
         grid_params.depth_scale = 1.f + 1e-4f;
     }
