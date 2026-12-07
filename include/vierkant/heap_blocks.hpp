@@ -139,13 +139,13 @@ private:
     DescriptorHeapPtr m_heap;
 
     //! resource-ranges, allocations go to the last one
-    std::vector<DescriptorRangePtr> m_ranges;
+    std::vector<std::shared_ptr<const DescriptorHeap::range_t>> m_ranges;
 
     //! bytes in use in the last range
     VkDeviceSize m_num_bytes_used = 0;
 
     //! sampler-blocks used since the last reset()
-    std::unordered_set<DescriptorRangeConstPtr> m_sampler_blocks;
+    std::unordered_set<std::shared_ptr<const DescriptorHeap::range_t>> m_sampler_blocks;
 };
 
 }// namespace vierkant

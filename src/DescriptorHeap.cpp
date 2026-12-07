@@ -99,7 +99,8 @@ DescriptorHeap::~DescriptorHeap()
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-DescriptorRangePtr DescriptorHeap::create_range(DescriptorHeapType type, VkDeviceSize num_bytes)
+std::shared_ptr<const DescriptorHeap::range_t> DescriptorHeap::create_range(DescriptorHeapType type,
+                                                                            VkDeviceSize num_bytes)
 {
     const auto &heap = m_heaps[static_cast<uint32_t>(type)];
 
@@ -120,17 +121,17 @@ DescriptorRangePtr DescriptorHeap::create_range(DescriptorHeapType type, VkDevic
                 std::format("vierkant::DescriptorHeap: could not create range of {} bytes", num_bytes));
     }
     offset += heap.range_offset;
-    return {new DescriptorRange(shared_from_this(), type, offset, num_bytes, heap.data + offset, allocation),
-            [this, type, allocation](DescriptorRange *range) {
-                free_range(type, allocation);
-                std::default_delete<DescriptorRange>()(range);
+    return {new range_t{.offset = offset, .num_bytes = num_bytes, .data = heap.data + offset},
+            [heap = shared_from_this(), type, allocation](range_t *range) {
+                heap->free_range(type, allocation);
+                std::default_delete<range_t>()(range);
             }};
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-DescriptorRangeConstPtr DescriptorHeap::sampler_block(const std::vector<sampler_slot_t> &slots,
-                                                      const uint32_t num_bytes)
+std::shared_ptr<const DescriptorHeap::range_t> DescriptorHeap::sampler_block(const std::vector<sampler_slot_t> &slots,
+                                                                             const uint32_t num_bytes)
 {
     sampler_block_key_t key = {.num_bytes = num_bytes, .slots = slots};
     std::lock_guard lock(m_sampler_mutex);
@@ -147,7 +148,7 @@ DescriptorRangeConstPtr DescriptorHeap::sampler_block(const std::vector<sampler_
     for(const auto &[offset, state]: slots)
     {
         sampler_infos.push_back(sampler_create_info(state, reduction_infos.emplace_back()));
-        sampler_dst.push_back({.address = range->data() + offset, .size = props.samplerDescriptorSize});
+        sampler_dst.push_back({.address = range->data + offset, .size = props.samplerDescriptorSize});
     }
     if(!sampler_infos.empty())
     {
@@ -158,16 +159,17 @@ DescriptorRangeConstPtr DescriptorHeap::sampler_block(const std::vector<sampler_
 
     // the last holder removes the expired entry, then frees the range
     auto *range_ptr = range.get();
-    DescriptorRangeConstPtr block(range_ptr, [this, key = std::move(key), range](const DescriptorRange *) mutable {
-        {
-            std::lock_guard scope_lock(m_sampler_mutex);
-            if(const auto it = m_sampler_blocks.find(key); it != m_sampler_blocks.end() && it->second.expired())
-            {
-                m_sampler_blocks.erase(it);
-            }
-        }
-        range.reset();
-    });
+    std::shared_ptr<const range_t> block(
+            range_ptr, [this, key = std::move(key), range](const range_t *) mutable {
+                {
+                    std::lock_guard scope_lock(m_sampler_mutex);
+                    if(const auto it = m_sampler_blocks.find(key); it != m_sampler_blocks.end() && it->second.expired())
+                    {
+                        m_sampler_blocks.erase(it);
+                    }
+                }
+                range.reset();
+            });
     entry = block;
     return block;
 }
@@ -211,13 +213,5 @@ const VkBindHeapInfoEXT &DescriptorHeap::bind_info(DescriptorHeapType type) cons
 
 const vierkant::BufferPtr &DescriptorHeap::buffer(DescriptorHeapType type) const
 { return m_heaps[static_cast<uint32_t>(type)].buffer; }
-
-////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-DescriptorRange::DescriptorRange(DescriptorHeapPtr heap, DescriptorHeapType type, VkDeviceSize offset,
-                                 VkDeviceSize num_bytes, uint8_t *data, VmaVirtualAllocation allocation)
-    : m_heap(std::move(heap)), m_type(type), m_offset(offset), m_num_bytes(num_bytes), m_data(data),
-      m_allocation(allocation)
-{}
 
 }// namespace vierkant

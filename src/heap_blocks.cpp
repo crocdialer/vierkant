@@ -247,7 +247,7 @@ heap_block_ref_t HeapBlockAllocator::write(const heap_block_layout_t &layout, co
     {
         VkDeviceSize offset = allocate(num_bytes, layout.alignment);
         ret.resource_offset = static_cast<uint32_t>(offset);
-        block_data = m_ranges.back()->data() + (offset - m_ranges.back()->offset());
+        block_data = m_ranges.back()->data + (offset - m_ranges.back()->offset);
     }
 
     // write-inputs, pointers into these must stay valid until the writes
@@ -366,7 +366,7 @@ heap_block_ref_t HeapBlockAllocator::write(const heap_block_layout_t &layout, co
     if(num_sampler_bytes)
     {
         auto sampler_block = m_heap->sampler_block(sampler_slots, num_sampler_bytes);
-        ret.sampler_offset = static_cast<uint32_t>(sampler_block->offset());
+        ret.sampler_offset = static_cast<uint32_t>(sampler_block->offset);
         m_sampler_blocks.insert(std::move(sampler_block));
     }
     return ret;
@@ -383,7 +383,7 @@ void HeapBlockAllocator::reset()
     {
         // merge into one range of the combined size
         VkDeviceSize num_bytes = 0;
-        for(const auto &r: m_ranges) { num_bytes += r->num_bytes(); }
+        for(const auto &r: m_ranges) { num_bytes += r->num_bytes; }
         m_ranges.clear();
         m_ranges.push_back(m_heap->create_range(DescriptorHeapType::RESOURCE, num_bytes));
     }
@@ -403,14 +403,14 @@ VkDeviceSize HeapBlockAllocator::allocate(const VkDeviceSize num_bytes, const Vk
         {
             // align relative to the heap-start, which is what descriptor-alignments refer to
             const auto &range = *m_ranges.back();
-            VkDeviceSize offset = align_up(range.offset() + m_num_bytes_used, alignment);
-            if(offset + num_bytes <= range.offset() + range.num_bytes())
+            VkDeviceSize offset = align_up(range.offset + m_num_bytes_used, alignment);
+            if(offset + num_bytes <= range.offset + range.num_bytes)
             {
-                m_num_bytes_used = offset + num_bytes - range.offset();
+                m_num_bytes_used = offset + num_bytes - range.offset;
                 return offset;
             }
         }
-        VkDeviceSize size = m_ranges.empty() ? initial_num_bytes : 2 * m_ranges.back()->num_bytes();
+        VkDeviceSize size = m_ranges.empty() ? initial_num_bytes : 2 * m_ranges.back()->num_bytes;
         m_ranges.push_back(m_heap->create_range(DescriptorHeapType::RESOURCE, std::max(size, num_bytes + alignment)));
         m_num_bytes_used = 0;
     }
