@@ -13,7 +13,6 @@ namespace vierkant
 {
 
 DEFINE_CLASS_PTR(DescriptorHeap)
-DEFINE_CLASS_PTR(DescriptorRange)
 
 //! round up to a multiple of alignment
 constexpr VkDeviceSize align_up(const VkDeviceSize value, const VkDeviceSize alignment)
@@ -58,6 +57,19 @@ public:
         std::string name;
     };
 
+    //! define a range within the heap
+    struct range_t
+    {
+        //! byte-offset of this range from the start of the heap
+        VkDeviceSize offset = 0;
+
+        //! size of this range in bytes
+        VkDeviceSize num_bytes = 0;
+
+        //! host-address of the range-start
+        uint8_t *data = nullptr;
+    };
+
     /**
      * @return  the device-extensions required by DescriptorHeap
      */
@@ -88,7 +100,7 @@ public:
      * @param   num_bytes   size of the range in bytes
      * @return  a newly created DescriptorRange
      */
-    DescriptorRangePtr create_range(DescriptorHeapType type, VkDeviceSize num_bytes);
+    std::shared_ptr<const range_t> create_range(DescriptorHeapType type, VkDeviceSize num_bytes);
 
     /**
      * @brief   sampler_block returns a sampler-block with the given samplers. equal requests share one block.
@@ -98,7 +110,7 @@ public:
      * @param   num_bytes   size of the block in bytes
      * @return  a shared, write-once range of the sampler-heap
      */
-    DescriptorRangeConstPtr sampler_block(const std::vector<sampler_slot_t> &slots, uint32_t num_bytes);
+    std::shared_ptr<const range_t> sampler_block(const std::vector<sampler_slot_t> &slots, uint32_t num_bytes);
 
     /**
      * @brief   bind both heaps to a command-buffer
@@ -160,49 +172,10 @@ private:
     std::mutex m_mutex;
 
     //! live sampler-blocks, entries expire with their last holder
-    std::unordered_map<sampler_block_key_t, std::weak_ptr<const DescriptorRange>, sampler_block_key_hash_t>
-            m_sampler_blocks;
+    std::unordered_map<sampler_block_key_t, std::weak_ptr<const range_t>, sampler_block_key_hash_t> m_sampler_blocks;
 
     // guards m_sampler_blocks
     std::mutex m_sampler_mutex;
-};
-
-/**
- * @brief   DescriptorRange is a range of a DescriptorHeap, owned by a single user.
- *          the range returns to the heap when it is destroyed.
- */
-class DescriptorRange
-{
-public:
-    DescriptorRange(const DescriptorRange &) = delete;
-
-    DescriptorRange(DescriptorRange &&) = delete;
-
-    DescriptorRange &operator=(DescriptorRange other) = delete;
-
-    [[nodiscard]] DescriptorHeapType type() const { return m_type; }
-
-    //! byte-offset of this range from the start of the heap
-    [[nodiscard]] VkDeviceSize offset() const { return m_offset; }
-
-    //! size of this range in bytes
-    [[nodiscard]] VkDeviceSize num_bytes() const { return m_num_bytes; }
-
-    //! host-address of the range-start
-    [[nodiscard]] uint8_t *data() const { return m_data; }
-
-private:
-    friend class DescriptorHeap;
-
-    DescriptorRange(DescriptorHeapPtr heap, DescriptorHeapType type, VkDeviceSize offset, VkDeviceSize num_bytes,
-                    uint8_t *data, VmaVirtualAllocation allocation);
-
-    DescriptorHeapPtr m_heap;
-    DescriptorHeapType m_type;
-    VkDeviceSize m_offset;
-    VkDeviceSize m_num_bytes;
-    uint8_t *m_data;
-    VmaVirtualAllocation m_allocation;
 };
 
 }// namespace vierkant

@@ -63,12 +63,12 @@ TEST(DescriptorHeap, Ranges)
     auto b = heap->create_range(vierkant::DescriptorHeapType::RESOURCE, 4096);
     for(const auto &range: {a, b})
     {
-        EXPECT_GE(range->offset(), resource_bind.reservedRangeOffset + resource_bind.reservedRangeSize);
-        EXPECT_LE(range->offset() + range->num_bytes(), resource_bind.heapRange.size);
-        EXPECT_EQ(range->offset() % alignment, 0);
-        EXPECT_EQ(range->data(), heap_data + range->offset());
+        EXPECT_GE(range->offset, resource_bind.reservedRangeOffset + resource_bind.reservedRangeSize);
+        EXPECT_LE(range->offset + range->num_bytes, resource_bind.heapRange.size);
+        EXPECT_EQ(range->offset % alignment, 0);
+        EXPECT_EQ(range->data, heap_data + range->offset);
     }
-    EXPECT_TRUE(a->offset() + a->num_bytes() <= b->offset() || b->offset() + b->num_bytes() <= a->offset());
+    EXPECT_TRUE(a->offset + a->num_bytes <= b->offset || b->offset + b->num_bytes <= a->offset);
 
     // a full heap throws, a destroyed range returns to the heap
     VkDeviceSize sampler_space = sampler_bind.heapRange.size -
@@ -129,9 +129,8 @@ TEST(DescriptorHeap, WriteAndBind)
     // buffer-descriptor at the range-start, image-descriptor after it
     auto image_offset = vierkant::align_up(props.bufferDescriptorSize, props.imageDescriptorAlignment);
     std::array<VkHostAddressRangeEXT, 2> resource_dst = {
-            VkHostAddressRangeEXT{resource_range->data(), static_cast<size_t>(props.bufferDescriptorSize)},
-            VkHostAddressRangeEXT{resource_range->data() + image_offset,
-                                  static_cast<size_t>(props.imageDescriptorSize)}};
+            VkHostAddressRangeEXT{resource_range->data, static_cast<size_t>(props.bufferDescriptorSize)},
+            VkHostAddressRangeEXT{resource_range->data + image_offset, static_cast<size_t>(props.imageDescriptorSize)}};
 
     // sampler descriptor
     VkSamplerCreateInfo sampler_info = {};
@@ -139,7 +138,7 @@ TEST(DescriptorHeap, WriteAndBind)
     sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
     sampler_info.maxLod = VK_LOD_CLAMP_NONE;
 
-    VkHostAddressRangeEXT sampler_dst = {sampler_range->data(), static_cast<size_t>(props.samplerDescriptorSize)};
+    VkHostAddressRangeEXT sampler_dst = {sampler_range->data, static_cast<size_t>(props.samplerDescriptorSize)};
 
     // the writes land in the ranges
     for(const auto &dst: {resource_dst[0], resource_dst[1], sampler_dst}) { memset(dst.address, 0, dst.size); }

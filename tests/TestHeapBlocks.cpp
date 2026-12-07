@@ -172,8 +172,8 @@ scene_t create_scene(const vierkant::DevicePtr &device, const glm::uvec4 &ubo_va
     ret.expected[8] = inline_value;
     for(uint32_t r = 0; r < 4; ++r)
     {
-        ret.expected[9 + num_textures + r] = bits(glm::vec4(inline_matrix[r], inline_matrix[r + 4],
-                                                            inline_matrix[r + 8], inline_matrix[r + 12]));
+        ret.expected[9 + num_textures + r] =
+                bits(glm::vec4(inline_matrix[r], inline_matrix[r + 4], inline_matrix[r + 8], inline_matrix[r + 12]));
     }
 
     descriptors[9] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT};
@@ -374,12 +374,12 @@ TEST(HeapBlocks, SamplerBlocks)
     auto c = heap->sampler_block({{0, nearest}, {stride, nearest}}, 2 * stride);
     auto d = heap->sampler_block({{0, nearest}, {stride, linear}}, 2 * stride);
     auto e = heap->sampler_block({{0, linear}, {stride, nearest}}, 3 * stride);
-    for(const auto &other: {c, d, e}) { EXPECT_NE(a->offset(), other->offset()); }
+    for(const auto &other: {c, d, e}) { EXPECT_NE(a->offset, other->offset); }
 
     // the bytes differ with the state
     const auto *data = static_cast<const uint8_t *>(heap->buffer(vierkant::DescriptorHeapType::SAMPLER)->map());
-    EXPECT_NE(memcmp(data + a->offset(), data + c->offset(), stride), 0);
-    EXPECT_EQ(memcmp(data + a->offset() + stride, data + c->offset() + stride, stride), 0);
+    EXPECT_NE(memcmp(data + a->offset, data + c->offset, stride), 0);
+    EXPECT_EQ(memcmp(data + a->offset + stride, data + c->offset + stride, stride), 0);
 
     // dropping all holders returns every range to the heap
     a.reset();
