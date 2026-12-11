@@ -27,6 +27,21 @@ struct ui_state_t
     bool curve_click = false;
 };
 
+//! one row per editor helper: its bit, menu label and optional key
+struct helper_entry_t
+{
+    VierkantEd::HelperFlagBits flag;
+    const char *label;
+    int key = vierkant::Key::_UNKNOWN;
+};
+
+constexpr helper_entry_t g_helpers[] = {{VierkantEd::HELPER_GRID, "grid", vierkant::Key::_G},
+                                        {VierkantEd::HELPER_AABBS, "aabbs", vierkant::Key::_B},
+                                        {VierkantEd::HELPER_PHYSICS, "physics debug-draw"},
+                                        {VierkantEd::HELPER_NODE_HIERARCHY, "node hierarchy", vierkant::Key::_N},
+                                        {VierkantEd::HELPER_PATHS, "paths"},
+                                        {VierkantEd::HELPER_DECALS, "decal boxes"}};
+
 //! a selected curve-part is valid while its object is selected and still has that point
 static bool curve_selection_valid(const vierkant::gui::curve_selection_t &sel,
                                   const std::set<vierkant::Object3DPtr> &selected_objects)
@@ -136,6 +151,14 @@ void VierkantEd::create_ui()
                 return;
             }
 
+            for(const auto &helper: g_helpers)
+            {
+                if(helper.key != vierkant::Key::_UNKNOWN && helper.key == e.code())
+                {
+                    m_settings.helper_flags ^= helper.flag;
+                }
+            }
+
             switch(e.code())
             {
                 case vierkant::Key::_Q: m_settings.current_guizmo = vierkant::gui::GuizmoType::INACTIVE; break;
@@ -173,8 +196,6 @@ void VierkantEd::create_ui()
                     break;
                 }
 
-                case vierkant::Key::_G: m_settings.draw_grid = !m_settings.draw_grid; break;
-
                 case vierkant::Key::_P:
                     if(m_scene_renderer == m_pbr_renderer)
                     {
@@ -185,10 +206,6 @@ void VierkantEd::create_ui()
                         m_scene_renderer = m_pbr_renderer;
                     }
                     break;
-
-                case vierkant::Key::_B: m_settings.draw_aabbs = !m_settings.draw_aabbs; break;
-
-                case vierkant::Key::_N: m_settings.draw_node_hierarchy = !m_settings.draw_node_hierarchy; break;
 
                 case vierkant::Key::_M:
                     if(m_pbr_renderer->settings.debug_draw_flags == vierkant::Rasterizer::DRAW_ID)
@@ -259,7 +276,7 @@ void VierkantEd::create_ui()
                     {
                         case vierkant::Joystick::Input::BUTTON_MENU: m_settings.draw_ui = !m_settings.draw_ui; break;
 
-                        case vierkant::Joystick::Input::BUTTON_X: m_settings.draw_grid = !m_settings.draw_grid; break;
+                        case vierkant::Joystick::Input::BUTTON_X: m_settings.helper_flags ^= HELPER_GRID; break;
 
                         case vierkant::Joystick::Input::BUTTON_Y:
                             if(m_scene_renderer == m_pbr_renderer)
@@ -446,6 +463,15 @@ void VierkantEd::create_ui()
                 ImGui::Separator();
                 ImGui::Spacing();
 
+                if(ImGui::BeginMenu("helpers"))
+                {
+                    for(const auto &helper: g_helpers)
+                    {
+                        ImGui::CheckboxFlags(helper.label, &m_settings.helper_flags, helper.flag);
+                    }
+                    ImGui::EndMenu();
+                }
+
                 if(ImGui::BeginMenu("settings"))
                 {
                     const char *log_items[] = {"Trace", "Debug", "Info", "Warn", "Error", "Critical", "Off"};
@@ -456,11 +482,7 @@ void VierkantEd::create_ui()
                         spdlog::set_level(static_cast<spdlog::level::level_enum>(log_level));
                     }
 
-                    ImGui::Checkbox("draw grid", &m_settings.draw_grid);
-                    ImGui::Checkbox("draw aabbs", &m_settings.draw_aabbs);
                     ImGui::Checkbox("draw view-controls", &m_settings.ui_draw_view_controls);
-                    ImGui::Checkbox("physics debug-draw", &m_settings.draw_physics);
-                    ImGui::Checkbox("draw node hierarchy", &m_settings.draw_node_hierarchy);
                     ImGui::Checkbox("texture compression", &m_settings.texture_compression);
                     ImGui::Checkbox("opacity micromaps", &m_settings.opacity_micromaps);
                     ImGui::Checkbox("remap indices", &m_settings.mesh_buffer_params.remap_indices);
