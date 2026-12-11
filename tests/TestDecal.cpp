@@ -58,7 +58,8 @@ TEST(Decal, convert_material)
 
     const auto decal = convert_decal(cmp, material, {});
     EXPECT_EQ(decal.base_color, material.base_color);
-    EXPECT_EQ(decal.emission, glm::vec3(2.f, 4.f, 6.f));
+    EXPECT_EQ(decal.emission, material.emission);
+    EXPECT_EQ(decal.emissive_strength, 2.f);
     EXPECT_EQ(decal.roughness, .25f);
     EXPECT_EQ(decal.metalness, .75f);
     EXPECT_EQ(decal.occlusion, .5f);
@@ -105,13 +106,19 @@ TEST(Decal, gather_order)
 
     const auto decals = gather_decals(scene, LAYER_DEFAULT);
     std::vector<float> tags;
-    for(const auto &[decal, material_id]: decals)
+    for(const auto &[decal, material_id, aabb]: decals)
     {
         EXPECT_EQ(material_id, material.id);
         EXPECT_EQ(decal.roughness, .5f);
 
         // the box center maps to 0, so the tag is -world_to_box.w / x-scale
-        tags.push_back(-decal.world_to_box[0].w / decal.world_to_box[0].x);
+        const float tag = -decal.world_to_box[0].w / decal.world_to_box[0].x;
+        tags.push_back(tag);
+
+        // the world-box is the unit-box, scaled and moved
+        const float scale = 1.f / decal.world_to_box[0].x;
+        expect_near(aabb.center(), glm::vec3(tag, 0.f, 0.f));
+        expect_near(aabb.half_extents(), glm::vec3(scale));
     }
 
     // higher sort_order first, then the smaller box

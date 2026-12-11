@@ -680,6 +680,26 @@ RayBuilder::scene_acceleration_data_t RayBuilder::create_toplevel(const scene_ac
             top_level_entry.material_index = material_indices[mesh_material_id];
             top_level_entry.vertex_offset = mesh_entry.vertex_offset;
             top_level_entry.base_index = lod.base_index;
+
+            // decals overlapping the entry's world-box. conservative, the shader tests the exact box
+            if(params.decal_boxes && mesh_component.receive_decals)
+            {
+                const auto entry_box = mesh_entry.bounding_box.transform(transform);
+                top_level_entry.decal_offset = static_cast<uint32_t>(ret.decal_indices.size());
+
+                for(uint32_t d = 0; d < params.decal_boxes->size(); ++d)
+                {
+                    const auto &box = (*params.decal_boxes)[d];
+                    if(glm::all(glm::lessThanEqual(box.min, entry_box.max)) &&
+                       glm::all(glm::lessThanEqual(entry_box.min, box.max)))
+                    {
+                        ret.decal_indices.push_back(d);
+                    }
+                }
+                top_level_entry.decal_count =
+                        static_cast<uint32_t>(ret.decal_indices.size()) - top_level_entry.decal_offset;
+                if(top_level_entry.decal_count) { material_features |= static_cast<uint32_t>(MaterialFeature::Decals); }
+            }
             entries.push_back(top_level_entry);
         }
     }

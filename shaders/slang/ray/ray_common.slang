@@ -33,6 +33,9 @@ public const bool FEATURE_TRANSMISSION = true;
 [[vk::constant_id(6)]]
 public const bool FEATURE_MEDIA = true;
 
+[[vk::constant_id(7)]]
+public const bool FEATURE_DECALS = true;
+
 public static const float EPS = 1e-4;
 public static const float PDF_EPS = 1e-3;
 
@@ -87,7 +90,9 @@ public struct entry_t
     // per mesh
     public uint buffer_index;
 
-    int pad[2];
+    //! range in trace_data_t::decal_indices, the decals that can touch this entry
+    public uint decal_offset;
+    public uint decal_count;
 };
 
 //! texture-type flag bits
@@ -405,7 +410,6 @@ public struct decal_t
 
     public float4 base_color;
 
-    //! emission, already scaled by emissive_strength
     public float3 emission;
 
     public float roughness;
@@ -425,8 +429,7 @@ public struct decal_t
     public uint ao_rough_metal_index;
     public uint emission_index;
 
-    //! explicit padding, must stay in sync with vierkant::decal_t::pad
-    public uint pad;
+    public float emissive_strength;
 };
 
 //! one bucket of a Vose alias-table, picking a light in O(1) from two uniform draws
@@ -654,6 +657,10 @@ public struct trace_data_t
 
     //! optional per-pixel luminance-variance. null -> off
     public float *out_variance;
+
+    //! decals, and per entry the indices of those that can touch it (entry_t::decal_offset)
+    public Ptr<decal_t, Access.Read> decals;
+    public Ptr<uint, Access.Read> decal_indices;
 };
 
 }// namespace ray

@@ -45,7 +45,6 @@ struct alignas(16) decal_t
 
     glm::vec4 base_color;
 
-    //! emission, already scaled by emissive_strength
     glm::vec3 emission;
 
     float roughness;
@@ -65,8 +64,7 @@ struct alignas(16) decal_t
     uint32_t ao_rough_metal_index;
     uint32_t emission_index;
 
-    //! explicit trailing padding, the shader-side array-stride follows the declared members only
-    uint32_t pad;
+    float emissive_strength;
 };
 static_assert(sizeof(decal_t) == 128, "decal_t layout must match shader-side (ray_common.slang)");
 
@@ -78,7 +76,8 @@ static inline decal_t convert_decal(const vierkant::decal_component_t &decal, co
     for(uint32_t i = 0; i < 3; ++i) { ret.world_to_box[i] = world_to_box[i]; }
 
     ret.base_color = material.base_color;
-    ret.emission = material.emission * material.emissive_strength;
+    ret.emission = material.emission;
+    ret.emissive_strength = material.emissive_strength;
     ret.roughness = material.roughness;
     ret.metalness = material.metalness;
     ret.occlusion = material.occlusion;

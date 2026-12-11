@@ -146,7 +146,8 @@ std::vector<gathered_decal_t> gather_decals(const vierkant::SceneConstPtr &scene
             if(const auto *material = scene->asset_provider()->material(decal_cmp->material))
             {
                 const auto t = object.global_transform();
-                items.push_back({{vierkant::convert_decal(*decal_cmp, *material, t), decal_cmp->material},
+                const auto aabb = vierkant::AABB(glm::vec3(-1.f), glm::vec3(1.f)).transform(t);
+                items.push_back({{vierkant::convert_decal(*decal_cmp, *material, t), decal_cmp->material, aabb},
                                  decal_cmp->sort_order,
                                  std::abs(t.scale.x * t.scale.y * t.scale.z)});
             }

@@ -40,7 +40,12 @@ public:
 
         // per mesh
         uint32_t buffer_index = 0;
+
+        //! range in scene_acceleration_data_t::decal_indices, the decals that can touch this entry
+        uint32_t decal_offset = 0;
+        uint32_t decal_count = 0;
     };
+    static_assert(sizeof(entry_t) == 192, "entry_t layout must match shader-side (ray_common.slang)");
 
     //! material-features a scene uses -> map to specialization-constant
     enum class MaterialFeature : uint32_t
@@ -52,10 +57,11 @@ public:
         Dispersion = 0x10,
         Transmission = 0x20,
         Media = 0x40,
+        Decals = 0x80,
     };
 
     //! number of MaterialFeature bits
-    static constexpr uint32_t num_material_features = 7;
+    static constexpr uint32_t num_material_features = 8;
 
     struct alignas(16) material_struct_t
     {
@@ -245,6 +251,9 @@ public:
 
         //! maps object-ids to an array of draw internal entry-indices
         std::unordered_map<uint32_t, std::vector<uint32_t>> object_id_to_entry_indices;
+
+        //! per entry, the indices into 'decal_boxes' that overlap it. see entry_t::decal_offset
+        std::vector<uint32_t> decal_indices;
     };
 
     //! struct grouping parameters for 'build_scene_acceleration'-routine.
@@ -271,6 +280,9 @@ public:
         //! optional analytic light-bodies, appended as one extra top-lvl instance.
         //! their bottom-lvl is built alongside the mesh structures, see build_light_acceleration()
         const std::vector<vierkant::light_t> *lights = nullptr;
+
+        //! optional world-space decal-boxes, ordered top first. each entry lists the boxes it overlaps
+        const std::vector<vierkant::AABB> *decal_boxes = nullptr;
 
         //! bitmask of vierkant::layer_t, only matching objects enter the acceleration-structures
         uint32_t layer_mask = LAYER_ALL;

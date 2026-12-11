@@ -85,6 +85,9 @@ struct gathered_decal_t
 {
     vierkant::decal_t decal;
     vierkant::MaterialId material;
+
+    //! world-space bounds of the decal-box
+    vierkant::AABB aabb;
 };
 
 /**
