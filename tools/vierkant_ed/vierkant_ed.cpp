@@ -412,6 +412,13 @@ void VierkantEd::create_texture_image()
     m_scene->asset_provider()->add_texture({m_noise_texture_id, vierkant::SamplerId::nil()}, m_noise_texture);
 }
 
+//! line-list of a decal's box in object-space, the unit-box [-1, 1]^3
+static const std::vector<glm::vec3> &decal_box_lines()
+{
+    static const auto lines = vierkant::Geometry::BoxOutline(glm::vec3(1.f))->positions;
+    return lines;
+}
+
 //! a baked curve as a line-list, in the curve's space
 static std::vector<glm::vec3> path_line_list(const vierkant::baked_curve_t &baked)
 {
@@ -596,17 +603,26 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
             }
         }
 
-        // paths: all of them, the selected ones brighter
+        // paths and decal-boxes: all of them, the selected ones brighter
         vierkant::LambdaVisitor path_visitor;
         path_visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
             if(!obj.enabled || (obj.layers & vierkant::LAYER_EDITOR)) { return false; }
 
+            const bool selected = selected_objects.contains(obj.shared_from_this());
+            constexpr glm::vec4 dimmed = {1.f, 1.f, 1.f, .4f};
+
             if(const auto *path_cmp = obj.get_component_ptr<vierkant::path_component_t>())
             {
                 constexpr glm::vec4 path_color = {1.f, .8f, .2f, 1.f};
-                const bool selected = selected_objects.contains(obj.shared_from_this());
                 m_draw_context.draw_lines(m_renderer_overlay, path_line_list(vierkant::baked_path(*path_cmp)),
-                                          selected ? path_color : path_color * glm::vec4(1.f, 1.f, 1.f, .4f),
+                                          selected ? path_color : path_color * dimmed,
+                                          view_transform * obj.global_transform(), cam_projection);
+            }
+            if(obj.has_component<vierkant::decal_component_t>())
+            {
+                constexpr glm::vec4 decal_color = {.3f, .8f, 1.f, 1.f};
+                m_draw_context.draw_lines(m_renderer_overlay, decal_box_lines(),
+                                          selected ? decal_color : decal_color * dimmed,
                                           view_transform * obj.global_transform(), cam_projection);
             }
             return true;
