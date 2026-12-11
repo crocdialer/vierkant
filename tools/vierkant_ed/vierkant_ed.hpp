@@ -31,6 +31,18 @@ public:
         Fly
     };
 
+    //! editor helpers, one bit each
+    enum HelperFlagBits : uint32_t
+    {
+        HELPER_GRID = 1 << 0,
+        HELPER_AABBS = 1 << 1,
+        HELPER_PHYSICS = 1 << 2,
+        HELPER_NODE_HIERARCHY = 1 << 3,
+        HELPER_PATHS = 1 << 4,
+        HELPER_DECALS = 1 << 5
+    };
+    static constexpr uint32_t s_default_helper_flags = HELPER_GRID | HELPER_PATHS | HELPER_DECALS;
+
     struct settings_t
     {
         spdlog::level::level_enum log_level = spdlog::level::info;
@@ -69,13 +81,8 @@ public:
 
         bool ui_draw_view_controls = false;
 
-        bool draw_grid = true;
-
-        bool draw_aabbs = false;
-
-        bool draw_physics = false;
-
-        bool draw_node_hierarchy = false;
+        //! bitmask of HelperFlagBits
+        uint32_t helper_flags = s_default_helper_flags;
 
         bool path_tracing = false;
 
@@ -400,9 +407,8 @@ void serialize(Archive &ar, VierkantEd::settings_t &settings)
        cereal::make_nvp("draw_ui", settings.draw_ui),
        cereal::make_nvp("ui_draw_view_controls", settings.ui_draw_view_controls),
        cereal::make_nvp("font_url", settings.font_url), cereal::make_nvp("ui_scale", settings.ui_scale),
-       cereal::make_nvp("ui_font_scale", settings.ui_font_scale), cereal::make_nvp("draw_grid", settings.draw_grid),
-       cereal::make_nvp("draw_aabbs", settings.draw_aabbs), cereal::make_nvp("draw_physics", settings.draw_physics),
-       cereal::make_nvp("draw_node_hierarchy", settings.draw_node_hierarchy),
+       cereal::make_nvp("ui_font_scale", settings.ui_font_scale),
+       cereal::make_optional_nvp("helper_flags", settings.helper_flags, VierkantEd::s_default_helper_flags),
        cereal::make_nvp("path_tracing", settings.path_tracing),
        cereal::make_nvp("texture_compression", settings.texture_compression),
        cereal::make_optional_nvp("opacity_micromaps", settings.opacity_micromaps),

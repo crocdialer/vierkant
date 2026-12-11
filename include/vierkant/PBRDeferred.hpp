@@ -285,6 +285,9 @@ private:
         vierkant::BufferPtr lighting_param_ubo;
         vierkant::BufferPtr lights_ubo;
 
+        // decals, applied to the g-buffer before lighting
+        vierkant::BufferPtr decal_param_ubo, decals_buffer, decal_indices_buffer, decal_ranges_buffer;
+
         // ambient occlusion
         vierkant::ambient_occlusion_context_ptr ambient_occlusion_context;
 
@@ -314,6 +317,17 @@ private:
         uint32_t num_lights = 0;
     };
 
+    struct alignas(16) decal_params_t
+    {
+        glm::mat4 camera_transform = glm::mat4(1);
+        glm::mat4 inverse_projection = glm::mat4(1);
+        VkDeviceAddress decals = 0;
+        VkDeviceAddress decal_indices = 0;
+        VkDeviceAddress drawable_ranges = 0;
+        uint32_t num_drawables = 0;
+        uint32_t random_seed = 0;
+    };
+
     struct alignas(16) composition_ubo_t
     {
         float time_delta = 1.f / 60.f;
@@ -335,6 +349,8 @@ private:
     void resize_storage(frame_context_t &frame_context, const glm::uvec2 &resolution, const glm::uvec2 &out_resolution);
 
     vierkant::Framebuffer &geometry_pass(vierkant::cull_result_t &cull_result);
+
+    void decal_pass(frame_context_t &frame_context, const vierkant::cull_result_t &cull_result);
 
     vierkant::Framebuffer &lighting_pass(const vierkant::cull_result_t &cull_result);
 
@@ -382,6 +398,12 @@ private:
     vierkant::ImagePtr m_util_img_black, m_util_img_white;
 
     vierkant::drawable_t m_drawable_lighting_env, m_drawable_fxaa, m_drawable_dof, m_drawable_bloom, m_drawable_taa;
+
+    // compute-pass applying decals to the g-buffer
+    vierkant::Compute m_decal_compute;
+    vierkant::Compute::computable_t m_decal_computable;
+    glm::uvec3 m_decal_local_size{};
+    uint32_t m_decal_seed = 0;
 
     // cache matrices and bones from previous frame
     matrix_cache_t m_entry_matrix_cache;

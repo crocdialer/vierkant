@@ -130,6 +130,14 @@ PBRPathTracer::PBRPathTracer(const DevicePtr &device, const PBRPathTracer::creat
                 vierkant::Buffer::create(m_device, nullptr, sizeof(vierkant::light_alias_bin_t),
                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                          VMA_MEMORY_USAGE_CPU_TO_GPU);
+        frame_context.decals_buffer =
+                vierkant::Buffer::create(m_device, nullptr, sizeof(vierkant::decal_t),
+                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                         VMA_MEMORY_USAGE_CPU_TO_GPU);
+        frame_context.decal_indices_buffer =
+                vierkant::Buffer::create(m_device, nullptr, sizeof(uint32_t),
+                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                         VMA_MEMORY_USAGE_CPU_TO_GPU);
 
         vierkant::CommandBuffer::create_info_t cmd_buffer_info = {};
         cmd_buffer_info.device = m_device;
@@ -793,6 +801,13 @@ void PBRPathTracer::update_trace_descriptors(frame_context_t &frame_context, con
     trace_data.lights = frame_context.lights_buffer->device_address();
     trace_data.light_alias_table = frame_context.light_alias_buffer->device_address();
 
+    // decals and the per-entry decal-lists
+    const auto &decal_indices = frame_context.scene_ray_acceleration.decal_indices;
+    if(!frame_context.decals.empty()) { frame_context.decals_buffer->set_data(frame_context.decals); }
+    if(!decal_indices.empty()) { frame_context.decal_indices_buffer->set_data(decal_indices); }
+    trace_data.decals = frame_context.decals_buffer->device_address();
+    trace_data.decal_indices = frame_context.decal_indices_buffer->device_address();
+
     // upload data
     frame_context.trace_data_ubo->set_data(&trace_data, sizeof(trace_data_t));
 
@@ -891,6 +906,12 @@ void PBRPathTracer::update_acceleration_structures(PBRPathTracer::frame_context_
     // light-bodies: the ray-builder keeps their structure and rebuilds it only when a box moved.
     // a cookie-index never moves a box, so the boxes are final even though the indices below are not
     build_scene_params.lights = &frame_context.lights;
+
+    // each entry lists the decals whose box overlaps it
+    const auto gathered_decals = vierkant::gather_decals(scene, layer_mask);
+    std::vector<vierkant::AABB> decal_boxes;
+    for(const auto &gathered: gathered_decals) { decal_boxes.push_back(gathered.aabb); }
+    if(!decal_boxes.empty()) { build_scene_params.decal_boxes = &decal_boxes; }
     frame_context.scene_ray_acceleration =
             m_ray_builder.build_scene_acceleration(frame_context.scene_acceleration_context, build_scene_params);
 
@@ -912,25 +933,31 @@ void PBRPathTracer::update_acceleration_structures(PBRPathTracer::frame_context_
         m_material_features = material_features;
     }
 
-    // projector-cookies are appended behind the material-textures the ray-builder collected,
+    // projector-cookies and decal-textures are appended behind the material-textures the ray-builder collected,
     // so their indices stay valid for the descriptor-array assembled in update_trace_descriptors()
     frame_context.trace_textures = frame_context.scene_ray_acceleration.textures;
-    std::unordered_map<vierkant::texture_key_t, uint32_t> cookie_indices;
+    std::unordered_map<vierkant::texture_key_t, uint32_t> extra_texture_indices;
+
+    // texture-index 0 (solid-white placeholder) means 'none'
+    auto texture_index = [&](const vierkant::texture_key_t &key) -> uint32_t {
+        if(auto it = extra_texture_indices.find(key); it != extra_texture_indices.end()) { return it->second; }
+        auto img = scene->asset_provider()->texture(key);
+        if(!img) { return 0; }
+        auto index = static_cast<uint32_t>(frame_context.trace_textures.size());
+        extra_texture_indices[key] = index;
+        frame_context.trace_textures.push_back(std::move(img));
+        return index;
+    };
 
     for(const auto &[light_index, key]: cookie_requests)
     {
-        // texture-index 0 (solid-white placeholder) means 'none'
-        if(auto it = cookie_indices.find(key); it != cookie_indices.end())
-        {
-            frame_context.lights[light_index].texture_index = it->second;
-        }
-        else if(auto img = scene->asset_provider()->texture(key))
-        {
-            uint32_t texture_index = frame_context.trace_textures.size();
-            frame_context.lights[light_index].texture_index = texture_index;
-            cookie_indices[key] = texture_index;
-            frame_context.trace_textures.push_back(std::move(img));
-        }
+        frame_context.lights[light_index].texture_index = texture_index(key);
+    }
+
+    frame_context.decals.clear();
+    for(const auto &gathered: gathered_decals)
+    {
+        frame_context.decals.push_back(vierkant::resolve_decal_textures(gathered, scene, texture_index));
     }
 }
 

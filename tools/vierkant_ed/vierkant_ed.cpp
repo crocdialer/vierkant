@@ -412,6 +412,13 @@ void VierkantEd::create_texture_image()
     m_scene->asset_provider()->add_texture({m_noise_texture_id, vierkant::SamplerId::nil()}, m_noise_texture);
 }
 
+//! line-list of a decal's box in object-space, the unit-box [-1, 1]^3
+static const std::vector<glm::vec3> &decal_box_lines()
+{
+    static const auto lines = vierkant::Geometry::BoxOutline(glm::vec3(1.f))->positions;
+    return lines;
+}
+
 //! a baked curve as a line-list, in the curve's space
 static std::vector<glm::vec3> path_line_list(const vierkant::baked_curve_t &baked)
 {
@@ -548,7 +555,7 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
         m_draw_context.draw_image(m_renderer_overlay, overlay_assets.overlay, {}, glm::vec4(.8f, .5f, .1f, .7f));
 
         // physics debug overlay
-        if(m_settings.draw_physics)
+        if(m_settings.helper_flags & HELPER_PHYSICS)
         {
             auto render_result = m_physics_debug->render_scene(m_renderer_overlay, m_scene, m_render_camera,
                                                                ~vierkant::LAYER_EDITOR);
@@ -564,7 +571,7 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
         {
             auto modelview = view_transform * obj->global_transform();
 
-            if(m_settings.draw_aabbs)
+            if(m_settings.helper_flags & HELPER_AABBS)
             {
                 m_draw_context.draw_boundingbox(m_renderer_overlay, obj->aabb(), modelview, cam_projection);
 
@@ -576,7 +583,7 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
                 }
             }
 
-            if(m_settings.draw_node_hierarchy)
+            if(m_settings.helper_flags & HELPER_NODE_HIERARCHY)
             {
 
                 if(obj->has_component<vierkant::animation_component_t>())
@@ -596,23 +603,33 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
             }
         }
 
-        // paths: all of them, the selected ones brighter
+        // paths and decal-boxes: all of them, the selected ones brighter
         vierkant::LambdaVisitor path_visitor;
         path_visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
             if(!obj.enabled || (obj.layers & vierkant::LAYER_EDITOR)) { return false; }
 
-            if(const auto *path_cmp = obj.get_component_ptr<vierkant::path_component_t>())
+            const bool selected = selected_objects.contains(obj.shared_from_this());
+            constexpr glm::vec4 dimmed = {1.f, 1.f, 1.f, .4f};
+
+            const auto *path_cmp = obj.get_component_ptr<vierkant::path_component_t>();
+            if(path_cmp && (m_settings.helper_flags & HELPER_PATHS))
             {
                 constexpr glm::vec4 path_color = {1.f, .8f, .2f, 1.f};
-                const bool selected = selected_objects.contains(obj.shared_from_this());
                 m_draw_context.draw_lines(m_renderer_overlay, path_line_list(vierkant::baked_path(*path_cmp)),
-                                          selected ? path_color : path_color * glm::vec4(1.f, 1.f, 1.f, .4f),
+                                          selected ? path_color : path_color * dimmed,
+                                          view_transform * obj.global_transform(), cam_projection);
+            }
+            if((m_settings.helper_flags & HELPER_DECALS) && obj.has_component<vierkant::decal_component_t>())
+            {
+                constexpr glm::vec4 decal_color = {.3f, .8f, 1.f, 1.f};
+                m_draw_context.draw_lines(m_renderer_overlay, decal_box_lines(),
+                                          selected ? decal_color : decal_color * dimmed,
                                           view_transform * obj.global_transform(), cam_projection);
             }
             return true;
         });
 
-        if(m_settings.draw_grid)
+        if(m_settings.helper_flags & HELPER_GRID)
         {
             const auto &cam_cmp = m_render_camera->get_component<vierkant::camera_component_t>();
             bool is_ortho = cam_cmp.projection == vierkant::camera_component_t::ORTHO;

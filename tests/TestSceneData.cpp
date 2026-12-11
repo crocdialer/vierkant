@@ -75,6 +75,7 @@ TEST(SceneData, round_trip)
     // an object on a bone
     auto mesh_object = scene->create_mesh_object({mesh});
     mesh_object->name = "skinned";
+    mesh_object->get_component<mesh_component_t>().receive_decals = false;
     scene->ensure_bone_mirror(*mesh_object);
     auto *bone = bone_object_by_id(*mesh_object, nodes::NodeId::from_name("child_bone"));
     ASSERT_TRUE(bone);
@@ -120,6 +121,11 @@ TEST(SceneData, round_trip)
     EXPECT_EQ(parent2->children[0]->transform_space(), transform_component_t::ABSOLUTE_ROTATION);
 
     EXPECT_TRUE(built[0].objects[*loaded->active_camera]->has_component<camera_component_t>());
+
+    // a mesh can opt out of decals
+    const auto *skinned2 = scene2->any_object_by_name("skinned");
+    ASSERT_TRUE(skinned2);
+    EXPECT_FALSE(skinned2->get_component<mesh_component_t>().receive_decals);
 
     // the hat is back on its bone
     const auto *hat2 = scene2->any_object_by_name("hat");

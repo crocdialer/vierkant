@@ -379,6 +379,7 @@ TEST(Scene, component_list_serialization)
     };
 
     const auto light_id = LightId::random();
+    const auto material_id = MaterialId::random();
     const auto object_id = ObjectId::random();
     component_list_t list;
     list.entries = {animation_component_t{.index = 2},
@@ -386,6 +387,10 @@ TEST(Scene, component_list_serialization)
                     constraint_component_t{.body_constraints = {{}}},
                     camera_component_t{.projection = camera_component_t::ORTHO},
                     lightsource_component_t{.light_id = light_id},
+                    decal_component_t{.material = material_id,
+                                      .channels = static_cast<uint32_t>(TextureType::Color),
+                                      .lower_fade = .5f,
+                                      .sort_order = -2},
                     emitter_component_t{.rate = 4.0},
                     lifetime_component_t{.remaining = 2.5},
                     id_component_t{.id = object_id},
@@ -404,8 +409,8 @@ TEST(Scene, component_list_serialization)
     ASSERT_TRUE(doc["cmp"].IsObject());
     std::vector<std::string> keys;
     for(const auto &m: doc["cmp"].GetObject()) { keys.emplace_back(m.name.GetString()); }
-    EXPECT_EQ(keys, (std::vector<std::string>{"animation", "physics", "constraint", "camera", "lightsource", "emitter",
-                                              "lifetime", "id", "look_at", "path", "follow_path"}));
+    EXPECT_EQ(keys, (std::vector<std::string>{"animation", "physics", "constraint", "camera", "lightsource", "decal",
+                                              "emitter", "lifetime", "id", "look_at", "path", "follow_path"}));
 
     // the id is written as a plain string
     ASSERT_TRUE(doc["cmp"]["id"].IsString());
@@ -422,17 +427,24 @@ TEST(Scene, component_list_serialization)
         EXPECT_EQ(std::get<constraint_component_t>(loaded.entries[2]).body_constraints.size(), 1);
         EXPECT_EQ(std::get<camera_component_t>(loaded.entries[3]).projection, camera_component_t::ORTHO);
         EXPECT_EQ(std::get<lightsource_component_t>(loaded.entries[4]).light_id, light_id);
-        EXPECT_EQ(std::get<emitter_component_t>(loaded.entries[5]).rate, 4.0);
-        EXPECT_EQ(std::get<lifetime_component_t>(loaded.entries[6]).remaining, 2.5);
-        EXPECT_EQ(std::get<id_component_t>(loaded.entries[7]).id, object_id);
-        const auto &look_at_cmp = std::get<look_at_component_t>(loaded.entries[8]);
+        const auto &decal_cmp = std::get<decal_component_t>(loaded.entries[5]);
+        EXPECT_EQ(decal_cmp.material, material_id);
+        EXPECT_EQ(decal_cmp.channels, static_cast<uint32_t>(TextureType::Color));
+        EXPECT_EQ(decal_cmp.albedo_mix, 1.f);
+        EXPECT_EQ(decal_cmp.upper_fade, .3f);
+        EXPECT_EQ(decal_cmp.lower_fade, .5f);
+        EXPECT_EQ(decal_cmp.sort_order, -2);
+        EXPECT_EQ(std::get<emitter_component_t>(loaded.entries[6]).rate, 4.0);
+        EXPECT_EQ(std::get<lifetime_component_t>(loaded.entries[7]).remaining, 2.5);
+        EXPECT_EQ(std::get<id_component_t>(loaded.entries[8]).id, object_id);
+        const auto &look_at_cmp = std::get<look_at_component_t>(loaded.entries[9]);
         EXPECT_EQ(look_at_cmp.target, object_id);
         EXPECT_EQ(look_at_cmp.point, glm::vec3(1.f, 2.f, 3.f));
         EXPECT_EQ(look_at_cmp.up, glm::vec3(0.f, 1.f, 0.f));
         EXPECT_TRUE(look_at_cmp.auto_focus);
-        EXPECT_EQ(std::get<path_component_t>(loaded.entries[9]).curve,
-                  std::get<path_component_t>(list.entries[9]).curve);
-        const auto &follow_cmp = std::get<follow_path_component_t>(loaded.entries[10]);
+        EXPECT_EQ(std::get<path_component_t>(loaded.entries[10]).curve,
+                  std::get<path_component_t>(list.entries[10]).curve);
+        const auto &follow_cmp = std::get<follow_path_component_t>(loaded.entries[11]);
         EXPECT_EQ(follow_cmp.path, object_id);
         EXPECT_EQ(follow_cmp.duration, 3.f);
         EXPECT_EQ(follow_cmp.ease_in, .5f);

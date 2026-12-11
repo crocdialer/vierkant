@@ -25,6 +25,9 @@ struct mesh_component_t
 
     //! flag indicating that the mesh is used as mesh-library and entry-transforms should be skipped
     bool library = false;
+
+    //! decals project onto this mesh
+    bool receive_decals = true;
 };
 
 /**

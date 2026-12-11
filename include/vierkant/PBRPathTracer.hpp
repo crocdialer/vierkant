@@ -13,6 +13,7 @@
 #include <vierkant/RayTracer.hpp>
 #include <vierkant/SceneRenderer.hpp>
 #include <vierkant/Semaphore.hpp>
+#include <vierkant/culling.hpp>
 #include <vierkant/media.hpp>
 #include <vierkant/mesh_compute.hpp>
 
@@ -262,6 +263,9 @@ private:
         //! number of leading Directional entries in 'lights'
         uint32_t num_directional_lights = 0;
 
+        //! decals for this frame, texture-indices resolved against 'trace_textures'
+        std::vector<vierkant::decal_t> decals;
+
         struct denoise_ping_pong_t
         {
             vierkant::Compute::computable_t computable = {};
@@ -272,6 +276,7 @@ private:
         vierkant::ImagePtr out_image, out_depth;
 
         vierkant::BufferPtr trace_data_ubo, composition_ubo, lights_buffer, light_alias_buffer;
+        vierkant::BufferPtr decals_buffer, decal_indices_buffer;
 
         //! variance-buffer used by this frame, kept alive until the frame is done
         vierkant::BufferPtr variance;
@@ -383,6 +388,8 @@ private:
         VkDeviceAddress light_alias_table{};
         VkDeviceAddress out_pixels{};
         VkDeviceAddress out_variance{};
+        VkDeviceAddress decals{};
+        VkDeviceAddress decal_indices{};
     };
 
     //! offset of the last member, pinned so an insertion above cannot silently shift the layout
@@ -390,6 +397,8 @@ private:
     static_assert(offsetof(trace_data_t, out_pixels) == 576,
                   "trace_data_t layout must match shader-side (ray_common.slang)");
     static_assert(offsetof(trace_data_t, out_variance) == 584,
+                  "trace_data_t layout must match shader-side (ray_common.slang)");
+    static_assert(offsetof(trace_data_t, decal_indices) == 600,
                   "trace_data_t layout must match shader-side (ray_common.slang)");
 
     struct alignas(16) composition_ubo_t

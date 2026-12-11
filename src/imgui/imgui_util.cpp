@@ -1492,6 +1492,10 @@ void draw_mesh_ui(const vierkant::ScenePtr &scene, const vierkant::Object3DPtr &
         if(ImGui::Button("create bone-objects")) { scene->ensure_bone_mirror(*object); }
         ImGui::EndDisabled();
     }
+    if(ImGui::Checkbox("receive decals", &mesh_component.receive_decals))
+    {
+        mark_dirty(object, flag_component_t::DIRTY_MESH);
+    }
     ImGui::Separator();
     ImGui::Spacing();
 
@@ -2037,6 +2041,41 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
     }
 
     if(light_changed) { mark_dirty(object, flag_component_t::DIRTY_LIGHT); }
+
+    // decal-component: projects a material onto the surfaces inside the object's box
+    bool has_decal = object->has_component<vierkant::decal_component_t>();
+    if(has_decal && !keep_component("decal"))
+    {
+        object->remove_component<vierkant::decal_component_t>();
+        has_decal = false;
+    }
+    if(has_decal)
+    {
+        auto &decal_cmp = object->get_component<vierkant::decal_component_t>();
+        ImGui::PushID(&decal_cmp);
+        draw_id_combo("material", decal_cmp.material, scene->asset_provider()->materials());
+
+        // only these material-channels are taken from the decal
+        auto channel_checkbox = [&decal_cmp](const char *label, vierkant::TextureType type) {
+            const auto bit = static_cast<uint32_t>(type);
+            bool enabled = decal_cmp.channels & bit;
+            if(ImGui::Checkbox(label, &enabled)) { decal_cmp.channels ^= bit; }
+        };
+        channel_checkbox("color", vierkant::TextureType::Color);
+        ImGui::SameLine();
+        channel_checkbox("normal", vierkant::TextureType::Normal);
+        ImGui::SameLine();
+        channel_checkbox("ao/rough/metal", vierkant::TextureType::Ao_rough_metal);
+        ImGui::SameLine();
+        channel_checkbox("emission", vierkant::TextureType::Emission);
+
+        ImGui::SliderFloat("albedo mix", &decal_cmp.albedo_mix, 0.f, 1.f);
+        ImGui::SliderFloat("normal fade", &decal_cmp.normal_fade, 0.f, 1.f);
+        ImGui::DragFloat("upper fade", &decal_cmp.upper_fade, .01f, 0.f, 16.f);
+        ImGui::DragFloat("lower fade", &decal_cmp.lower_fade, .01f, 0.f, 16.f);
+        ImGui::InputInt("sort order", &decal_cmp.sort_order);
+        ImGui::PopID();
+    }
 
     // lifetime-component: removes its object when it runs out
     if(auto *lifetime_cmp = object->get_component_ptr<vierkant::lifetime_component_t>())

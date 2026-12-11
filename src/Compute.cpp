@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include <vierkant/Compute.hpp>
 
 namespace vierkant
@@ -120,10 +122,13 @@ void Compute::dispatch(std::vector<computable_t> computables, VkCommandBuffer co
                 computable.pipeline_info.push_constant_ranges = {push_constant_range};
             }
 
+            const bool variable_count = std::ranges::any_of(
+                    computable.descriptors, [](const auto &pair) { return pair.second.variable_count; });
+
             // fetch descriptor set
             auto descriptor_set = vierkant::find_or_create_descriptor_set(
                     m_device, set_layout.get(), computable.descriptors, m_descriptor_pool,
-                    compute_asset.descriptor_set_cache, next_descriptor_set_cache, false);
+                    compute_asset.descriptor_set_cache, next_descriptor_set_cache, variable_count);
 
             // update descriptor-set with actual descriptors
             vierkant::update_descriptor_set(m_device, computable.descriptors, descriptor_set);

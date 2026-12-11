@@ -11,6 +11,7 @@
 #include <vierkant/Object3D.hpp>
 #include <vierkant/Scene.hpp>
 #include <vierkant/animation.hpp>
+#include <vierkant/decal.hpp>
 #include <vierkant/physics_context.hpp>
 #include <vierkant/punctual_light.hpp>
 
@@ -93,6 +94,12 @@ struct component_traits<lightsource_component_t>
 };
 
 template<>
+struct component_traits<decal_component_t>
+{
+    static constexpr char id[] = "decal";
+};
+
+template<>
 struct component_traits<emitter_component_t>
 {
     static constexpr char id[] = "emitter";
@@ -134,7 +141,7 @@ struct component_traits<follow_path_component_t>
 //! the vierkant components that are saved with a scene-node
 using builtin_components_t =
         type_list<animation_component_t, physics_component_t, constraint_component_t, camera_component_t,
-                  lightsource_component_t, emitter_component_t, lifetime_component_t, id_component_t,
+                  lightsource_component_t, decal_component_t, emitter_component_t, lifetime_component_t, id_component_t,
                   look_at_component_t, path_component_t, follow_path_component_t>;
 
 }// namespace vierkant

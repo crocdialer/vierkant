@@ -1,6 +1,7 @@
 #include <unordered_set>
 #include <vierkant/RayBuilder.hpp>
 #include <vierkant/Visitor.hpp>
+#include <vierkant/culling.hpp>
 #include <vierkant/gpu_timestamp_util.hpp>
 #include <vierkant/mesh_compute.hpp>
 #include <vierkant/micromap_compute.hpp>
@@ -680,6 +681,15 @@ RayBuilder::scene_acceleration_data_t RayBuilder::create_toplevel(const scene_ac
             top_level_entry.material_index = material_indices[mesh_material_id];
             top_level_entry.vertex_offset = mesh_entry.vertex_offset;
             top_level_entry.base_index = lod.base_index;
+
+            // decals overlapping the entry's world-box. conservative, the shader tests the exact box
+            if(params.decal_boxes && mesh_component.receive_decals)
+            {
+                top_level_entry.decal_offset = static_cast<uint32_t>(ret.decal_indices.size());
+                top_level_entry.decal_count = vierkant::append_overlapping_decals(
+                        mesh_entry.bounding_box.transform(transform), *params.decal_boxes, ret.decal_indices);
+                if(top_level_entry.decal_count) { material_features |= static_cast<uint32_t>(MaterialFeature::Decals); }
+            }
             entries.push_back(top_level_entry);
         }
     }

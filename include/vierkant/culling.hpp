@@ -4,11 +4,13 @@
 
 #pragma once
 
+#include <functional>
 #include <unordered_set>
 
 #include "vierkant/Camera.hpp"
 #include "vierkant/Rasterizer.hpp"
 #include "vierkant/Scene.hpp"
+#include "vierkant/decal.hpp"
 #include "vierkant/punctual_light.hpp"
 
 namespace vierkant
@@ -79,4 +81,50 @@ cull_result_t cull(const cull_params_t &cull_params);
  */
 std::vector<vierkant::light_t> gather_lights(const vierkant::SceneConstPtr &scene, uint32_t layer_mask = LAYER_ALL);
 
+//! a decal collected from a scene, with the material its textures are resolved from
+struct gathered_decal_t
+{
+    vierkant::decal_t decal;
+    vierkant::MaterialId material;
+
+    //! world-space bounds of the decal-box
+    vierkant::AABB aabb;
+};
+
+/**
+ * @brief   Collects the decals in a scene, in world-space.
+ *
+ * Sorted top first: higher sort_order first, ties broken by the smaller box.
+ * Decals without a valid material are skipped.
+ *
+ * @param   scene       a provided scene.
+ * @param   layer_mask  bitmask of vierkant::layer_t, only matching objects contribute.
+ *
+ * @return  an array of gathered_decal_t, texture-indices still unresolved.
+ */
+std::vector<gathered_decal_t> gather_decals(const vierkant::SceneConstPtr &scene, uint32_t layer_mask = LAYER_ALL);
+
+/**
+ * @brief   Resolves the texture-indices of a gathered decal.
+ *
+ * @param   gathered        a decal returned by gather_decals.
+ * @param   scene           the scene holding the decal's material.
+ * @param   texture_index   maps a texture-key to an index into the renderer's texture-array. 0 means 'none'.
+ *
+ * @return  the decal, with texture-indices set.
+ */
+vierkant::decal_t resolve_decal_textures(const gathered_decal_t &gathered, const vierkant::SceneConstPtr &scene,
+                                         const std::function<uint32_t(const vierkant::texture_key_t &)> &texture_index);
+
+/**
+ * @brief   Appends the indices of all decal-boxes overlapping a box. Conservative, shaders test the exact decal-box.
+ *
+ * @param   box         a world-space box, e.g. of a mesh-entry.
+ * @param   decal_boxes world-space decal-boxes, ordered top first.
+ * @param   indices     the indices are appended here, in the order of 'decal_boxes'.
+ *
+ * @return  the number of appended indices.
+ */
+uint32_t append_overlapping_decals(const vierkant::AABB &box, const std::vector<vierkant::AABB> &decal_boxes,
+                                   std::vector<uint32_t> &indices);
 }

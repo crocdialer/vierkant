@@ -6,6 +6,7 @@ import "../utils/color.slang";
 import "../utils/constants.slang";
 import "../utils/transform.slang";
 import "pixel_data.slang";
+import "../utils/decal.slang";
 
 namespace ray
 {
@@ -32,6 +33,9 @@ public const bool FEATURE_TRANSMISSION = true;
 //! participating media. the media-stack itself is not gated: transmission uses it to track ior
 [[vk::constant_id(6)]]
 public const bool FEATURE_MEDIA = true;
+
+[[vk::constant_id(7)]]
+public const bool FEATURE_DECALS = true;
 
 public static const float EPS = 1e-4;
 public static const float PDF_EPS = 1e-3;
@@ -87,7 +91,9 @@ public struct entry_t
     // per mesh
     public uint buffer_index;
 
-    int pad[2];
+    //! range in trace_data_t::decal_indices, the decals that can touch this entry
+    public uint decal_offset;
+    public uint decal_count;
 };
 
 //! texture-type flag bits
@@ -622,6 +628,10 @@ public struct trace_data_t
 
     //! optional per-pixel luminance-variance. null -> off
     public float *out_variance;
+
+    //! decals, and per entry the indices of those that can touch it (entry_t::decal_offset)
+    public Ptr<utils::decal_t, Access.Read> decals;
+    public Ptr<uint, Access.Read> decal_indices;
 };
 
 }// namespace ray

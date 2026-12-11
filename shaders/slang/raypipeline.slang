@@ -5,6 +5,7 @@ import "ray/pixel_data";
 import "ray/bsdf_disney";
 import "ray/direct_lighting";
 import "ray/media_segment";
+import "utils/decal";
 
 import "utils/bsdf";
 import "utils/color";
@@ -461,8 +462,6 @@ void closest_hit(inout ray::payload_t payload, BuiltInTriangleIntersectionAttrib
             material.color *= sample_texture_lod(u_textures[NonUniformResourceIndex(material.albedo_index)],
                                                  v.tex_coord, NoV, payload.cone.width, triangle_lod);
         }
-        material.color = trace_data.params.disable_material ? float4(float3(0.8), 1.0) : material.color;
-        if(payload.depth == 0) { payload.albedo = material.color.rgb; }
 
         // full-precision shading normal; payload.normal only stores the oct-encoded result
         float3 shading_normal = v.normal;
@@ -483,10 +482,7 @@ void closest_hit(inout ray::payload_t payload, BuiltInTriangleIntersectionAttrib
 
             // hemisphere clamp
             shading_normal = normalize(normal + max(0, -dot(normal, v.normal) + 1e-3) * v.normal);
-            payload.normal = shading_normal;
         }
-
-        float3 ff_normal = faceforward(shading_normal, WorldRayDirection(), shading_normal);
 
         if((material.texture_type_flags & uint(ray::TextureTypeBits::Emission)) != 0)
         {
@@ -499,8 +495,6 @@ void closest_hit(inout ray::payload_t payload, BuiltInTriangleIntersectionAttrib
                 material.emission.rgb = emmision_tex;
             }
         }
-        material.emission.rgb *= dot(shading_normal, ff_normal) > 0 ? material.emission.a : 0.0;
-        payload.radiance += payload.beta * material.emission.rgb;
 
         if((material.texture_type_flags & uint(ray::TextureTypeBits::AoRoughMetal)) != 0)
         {
@@ -510,6 +504,29 @@ void closest_hit(inout ray::payload_t payload, BuiltInTriangleIntersectionAttrib
             material.roughness *= rough_metal.x;
             material.metalness *= rough_metal.y;
         }
+
+        // decals replace the channels read above, before their first use
+        if(ray::FEATURE_DECALS && entry->decal_count > 0)
+        {
+            utils::decal_surface_t surface = {material.color.rgb, shading_normal, material.roughness,
+                                            material.metalness, material.emission.rgb * material.emission.a, 1.0};
+            utils::apply_decals(surface, v.position, v.normal, NoV, payload.cone.width, trace_data.decals,
+                              trace_data.decal_indices, entry->decal_offset, entry->decal_count, u_textures,
+                              rng_state);
+            material.color.rgb = surface.albedo;
+            shading_normal = surface.normal;
+            material.roughness = surface.roughness;
+            material.metalness = surface.metalness;
+            material.emission = float4(surface.emission, 1.0);
+        }
+
+        material.color = trace_data.params.disable_material ? float4(float3(0.8), 1.0) : material.color;
+        if(payload.depth == 0) { payload.albedo = material.color.rgb; }
+        payload.normal = shading_normal;
+
+        float3 ff_normal = faceforward(shading_normal, WorldRayDirection(), shading_normal);
+        material.emission.rgb *= dot(shading_normal, ff_normal) > 0 ? material.emission.a : 0.0;
+        payload.radiance += payload.beta * material.emission.rgb;
 
         if((material.texture_type_flags & uint(ray::TextureTypeBits::Transmission)) != 0)
         {
