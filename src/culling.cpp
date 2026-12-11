@@ -2,6 +2,7 @@
 // Created by crocdialer on 6/14/20.
 //
 
+#include <algorithm>
 #include <utility>
 
 #include "vierkant/Visitor.hpp"
@@ -123,6 +124,44 @@ std::vector<vierkant::light_t> gather_lights(const vierkant::SceneConstPtr &scen
         }
         return true;
     });
+    return ret;
+}
+
+std::vector<gathered_decal_t> gather_decals(const vierkant::SceneConstPtr &scene, uint32_t layer_mask)
+{
+    struct sort_item_t
+    {
+        gathered_decal_t gathered;
+        int32_t sort_order;
+        float volume;
+    };
+    std::vector<sort_item_t> items;
+
+    vierkant::LambdaVisitor visitor;
+    visitor.traverse(*scene->root(), [&items, &scene, layer_mask](const Object3D &object) -> bool {
+        if(!object.enabled || !(object.layers & layer_mask)) { return false; }
+
+        if(const auto *decal_cmp = object.get_component_ptr<vierkant::decal_component_t>())
+        {
+            if(const auto *material = scene->asset_provider()->material(decal_cmp->material))
+            {
+                const auto t = object.global_transform();
+                items.push_back({{vierkant::convert_decal(*decal_cmp, *material, t), decal_cmp->material},
+                                 decal_cmp->sort_order,
+                                 std::abs(t.scale.x * t.scale.y * t.scale.z)});
+            }
+        }
+        return true;
+    });
+
+    std::ranges::stable_sort(items, [](const sort_item_t &lhs, const sort_item_t &rhs) {
+        if(lhs.sort_order != rhs.sort_order) { return lhs.sort_order > rhs.sort_order; }
+        return lhs.volume < rhs.volume;
+    });
+
+    std::vector<gathered_decal_t> ret;
+    ret.reserve(items.size());
+    for(const auto &item: items) { ret.push_back(item.gathered); }
     return ret;
 }
 

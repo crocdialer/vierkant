@@ -20,6 +20,7 @@ struct mesh_state_t
     std::optional<std::unordered_set<uint32_t>> entry_indices = {};
     std::optional<std::vector<vierkant::MaterialId>> material_ids = {};
     bool mesh_library = false;
+    bool receive_decals = true;
 };
 
 struct scene_node_t

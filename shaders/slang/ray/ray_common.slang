@@ -397,6 +397,38 @@ public struct light_t
     public uint pad;
 };
 
+//! decal_t mirrors vierkant::decal_t (decal.hpp)
+public struct decal_t
+{
+    //! rows of the world -> box transform, box-space is [-1, 1]^3
+    public float4 world_to_box[3];
+
+    public float4 base_color;
+
+    //! emission, already scaled by emissive_strength
+    public float3 emission;
+
+    public float roughness;
+    public float metalness;
+    public float occlusion;
+    public float albedo_mix;
+    public float normal_fade;
+    public float upper_fade;
+    public float lower_fade;
+
+    //! replaced channels, as TextureTypeBits
+    public uint channels;
+
+    //! indices into the bound texture-array, 0 means 'no texture'
+    public uint base_color_index;
+    public uint normal_index;
+    public uint ao_rough_metal_index;
+    public uint emission_index;
+
+    //! explicit padding, must stay in sync with vierkant::decal_t::pad
+    public uint pad;
+};
+
 //! one bucket of a Vose alias-table, picking a light in O(1) from two uniform draws
 public struct light_alias_bin_t
 {

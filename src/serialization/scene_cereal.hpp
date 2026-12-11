@@ -17,7 +17,8 @@ void serialize(Archive &ar, mesh_state_t &mesh_state)
     ar(cereal::make_nvp("mesh_id", mesh_state.mesh_id),
        cereal::make_optional_nvp("mesh_library", mesh_state.mesh_library),
        cereal::make_optional_nvp("entry_indices", mesh_state.entry_indices),
-       cereal::make_optional_nvp("material_ids", mesh_state.material_ids));
+       cereal::make_optional_nvp("material_ids", mesh_state.material_ids),
+       cereal::make_optional_nvp("receive_decals", mesh_state.receive_decals, true));
 }
 
 template<class Archive>

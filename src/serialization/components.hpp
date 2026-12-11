@@ -30,6 +30,7 @@
 #include <vierkant/Scene.hpp>
 #include <vierkant/Window.hpp>
 #include <vierkant/camera_params.hpp>
+#include <vierkant/decal.hpp>
 #include <vierkant/punctual_light.hpp>
 #include <vierkant/transform.hpp>
 
@@ -268,6 +269,18 @@ template<class Archive>
 void serialize(Archive &archive, vierkant::lightsource_component_t &light_cmp)
 {
     archive(cereal::make_nvp("light_id", light_cmp.light_id));
+}
+
+template<class Archive>
+void serialize(Archive &archive, vierkant::decal_component_t &decal_cmp)
+{
+    archive(cereal::make_nvp("material", decal_cmp.material),
+            cereal::make_optional_nvp("channels", decal_cmp.channels, vierkant::DECAL_CHANNELS_ALL),
+            cereal::make_optional_nvp("albedo_mix", decal_cmp.albedo_mix, 1.f),
+            cereal::make_optional_nvp("normal_fade", decal_cmp.normal_fade, 0.f),
+            cereal::make_optional_nvp("upper_fade", decal_cmp.upper_fade, .3f),
+            cereal::make_optional_nvp("lower_fade", decal_cmp.lower_fade, .3f),
+            cereal::make_optional_nvp("sort_order", decal_cmp.sort_order, 0));
 }
 
 template<class Archive>

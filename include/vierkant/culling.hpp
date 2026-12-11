@@ -9,6 +9,7 @@
 #include "vierkant/Camera.hpp"
 #include "vierkant/Rasterizer.hpp"
 #include "vierkant/Scene.hpp"
+#include "vierkant/decal.hpp"
 #include "vierkant/punctual_light.hpp"
 
 namespace vierkant
@@ -78,5 +79,25 @@ cull_result_t cull(const cull_params_t &cull_params);
  * @return  an array of light_t, ready for upload.
  */
 std::vector<vierkant::light_t> gather_lights(const vierkant::SceneConstPtr &scene, uint32_t layer_mask = LAYER_ALL);
+
+//! a decal collected from a scene, with the material its textures are resolved from
+struct gathered_decal_t
+{
+    vierkant::decal_t decal;
+    vierkant::MaterialId material;
+};
+
+/**
+ * @brief   Collects the decals in a scene, in world-space.
+ *
+ * Sorted top first: higher sort_order first, ties broken by the smaller box.
+ * Decals without a valid material are skipped.
+ *
+ * @param   scene       a provided scene.
+ * @param   layer_mask  bitmask of vierkant::layer_t, only matching objects contribute.
+ *
+ * @return  an array of gathered_decal_t, texture-indices still unresolved.
+ */
+std::vector<gathered_decal_t> gather_decals(const vierkant::SceneConstPtr &scene, uint32_t layer_mask = LAYER_ALL);
 
 }

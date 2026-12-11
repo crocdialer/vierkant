@@ -130,7 +130,8 @@ scene_data_t create_scene_data(vierkant::Object3D &root, const vierkant::Object3
         if(auto *mesh_component = obj.get_component_ptr<vierkant::mesh_component_t>())
         {
             mesh_state_t mesh_state = {mesh_component->mesh->id, mesh_component->entry_indices,
-                                       mesh_component->material_ids, mesh_component->library};
+                                       mesh_component->material_ids, mesh_component->library,
+                                       mesh_component->receive_decals};
             node.mesh_state = mesh_state;
         }
         return true;
@@ -194,7 +195,7 @@ static scene_objects_t create_root_object(const vierkant::Scene &scene, const sc
         {
             const auto &mesh = meshes.at(node.mesh_state->mesh_id);
             obj = scene.create_mesh_object({mesh, node.mesh_state->entry_indices, node.mesh_state->material_ids,
-                                            node.mesh_state->mesh_library});
+                                            node.mesh_state->mesh_library, node.mesh_state->receive_decals});
         }
         else
         {

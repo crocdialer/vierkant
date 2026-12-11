@@ -1,5 +1,6 @@
 #include "vierkant/Scene.hpp"
 #include "vierkant/Visitor.hpp"
+#include "vierkant/decal.hpp"
 #include "vierkant/physics_context.hpp"
 
 #include <glm/gtx/quaternion.hpp>
@@ -239,6 +240,10 @@ void Scene::prune_assets(const std::unordered_set<vierkant::MaterialId> &extra_l
         if(auto *light_cmp = obj.template get_component_ptr<vierkant::lightsource_component_t>())
         {
             mark_light(light_cmp->light_id);
+        }
+        if(auto *decal_cmp = obj.template get_component_ptr<vierkant::decal_component_t>())
+        {
+            mark_material(decal_cmp->material);
         }
         return true;
     });
