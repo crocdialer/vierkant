@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <functional>
 #include <unordered_set>
 
 #include "vierkant/Camera.hpp"
@@ -103,4 +104,27 @@ struct gathered_decal_t
  */
 std::vector<gathered_decal_t> gather_decals(const vierkant::SceneConstPtr &scene, uint32_t layer_mask = LAYER_ALL);
 
+/**
+ * @brief   Resolves the texture-indices of a gathered decal.
+ *
+ * @param   gathered        a decal returned by gather_decals.
+ * @param   scene           the scene holding the decal's material.
+ * @param   texture_index   maps a texture-key to an index into the renderer's texture-array. 0 means 'none'.
+ *
+ * @return  the decal, with texture-indices set.
+ */
+vierkant::decal_t resolve_decal_textures(const gathered_decal_t &gathered, const vierkant::SceneConstPtr &scene,
+                                         const std::function<uint32_t(const vierkant::texture_key_t &)> &texture_index);
+
+/**
+ * @brief   Appends the indices of all decal-boxes overlapping a box. Conservative, shaders test the exact decal-box.
+ *
+ * @param   box         a world-space box, e.g. of a mesh-entry.
+ * @param   decal_boxes world-space decal-boxes, ordered top first.
+ * @param   indices     the indices are appended here, in the order of 'decal_boxes'.
+ *
+ * @return  the number of appended indices.
+ */
+uint32_t append_overlapping_decals(const vierkant::AABB &box, const std::vector<vierkant::AABB> &decal_boxes,
+                                   std::vector<uint32_t> &indices);
 }

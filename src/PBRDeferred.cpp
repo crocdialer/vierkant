@@ -89,6 +89,18 @@ PBRDeferred::PBRDeferred(const DevicePtr &device, const create_info_t &create_in
                 vierkant::Buffer::create(device, nullptr, sizeof(vierkant::light_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                          VMA_MEMORY_USAGE_CPU_TO_GPU);
 
+        frame_context.decal_param_ubo =
+                vierkant::Buffer::create(device, nullptr, sizeof(decal_params_t), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                         VMA_MEMORY_USAGE_CPU_TO_GPU);
+        for(auto *buffer:
+            {&frame_context.decals_buffer, &frame_context.decal_indices_buffer, &frame_context.decal_ranges_buffer})
+        {
+            *buffer = vierkant::Buffer::create(device, nullptr, sizeof(vierkant::decal_t),
+                                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                                       VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                               VMA_MEMORY_USAGE_CPU_TO_GPU);
+        }
+
         vierkant::Buffer::create_info_t composition_buffer_info = {};
         composition_buffer_info.device = m_device;
         composition_buffer_info.num_bytes = sizeof(composition_ubo_t);
@@ -199,6 +211,40 @@ PBRDeferred::PBRDeferred(const DevicePtr &device, const create_info_t &create_in
         m_drawable_lighting_env.num_vertices = 3;
         m_drawable_lighting_env.pipeline_format = fmt;
         m_drawable_lighting_env.use_own_buffers = true;
+    }
+
+    // compute-pass applying decals to the g-buffer
+    {
+        vierkant::Compute::create_info_t compute_info = {};
+        compute_info.num_frames_in_flight = create_info.num_frames_in_flight;
+        compute_info.pipeline_cache = m_pipeline_cache;
+        compute_info.descriptor_pool = m_descriptor_pool;
+        m_decal_compute = vierkant::Compute(device, compute_info);
+
+        auto shader_stage = vierkant::create_shader_module(vierkant::slang_shaders::pbr::g_buffer_decals_slang);
+        m_decal_local_size = *shader_stage.entry_points.at(VK_SHADER_STAGE_COMPUTE_BIT)[0].group_count;
+        m_decal_computable.pipeline_info.shader_stage = shader_stage;
+
+        auto &desc_params = m_decal_computable.descriptors[0];
+        desc_params.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        desc_params.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        auto &desc_depth = m_decal_computable.descriptors[1];
+        desc_depth.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        desc_depth.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        // object-id, albedo, normal, emission, ao_rough_metal
+        for(uint32_t binding = 2; binding <= 6; ++binding)
+        {
+            auto &desc_img = m_decal_computable.descriptors[binding];
+            desc_img.type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            desc_img.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+
+        auto &desc_textures = m_decal_computable.descriptors[7];
+        desc_textures.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        desc_textures.stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
+        desc_textures.variable_count = true;
     }
 
     // create drawables for post-fx-pass
@@ -1007,6 +1053,10 @@ vierkant::Framebuffer &PBRDeferred::lighting_pass(const cull_result_t &cull_resu
     {
         frame_context.cmd_lighting.begin(0);
         vierkant::begin_label(frame_context.cmd_lighting.handle(), {"PBRDeferred::lighting_pass"});
+
+        // decals change the g-buffer, so they go first
+        decal_pass(frame_context, cull_result);
+
         vierkant::ImagePtr occlusion_img = m_util_img_white;
 
         if(frame_context.settings.ambient_occlusion)
@@ -1109,13 +1159,123 @@ vierkant::Framebuffer &PBRDeferred::lighting_pass(const cull_result_t &cull_resu
 
     vierkant::semaphore_submit_info_t lighting_semaphore_info = {};
     lighting_semaphore_info.semaphore = frame_context.timeline.handle();
-    lighting_semaphore_info.wait_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    lighting_semaphore_info.wait_stage =
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     lighting_semaphore_info.wait_value = frame_context.current_semaphore_value + SemaphoreValue::G_BUFFER_ALL;
     lighting_semaphore_info.signal_value = frame_context.current_semaphore_value + SemaphoreValue::LIGHTING;
     frame_context.semaphore_value_done = SemaphoreValue::LIGHTING;
     frame_context.cmd_lighting.submit(m_queue, false, VK_NULL_HANDLE,
                                       {frame_context.scene_ray_acceleration.semaphore_info, lighting_semaphore_info});
     return frame_context.lighting_buffer;
+}
+
+void PBRDeferred::decal_pass(frame_context_t &frame_context, const vierkant::cull_result_t &cull_result)
+{
+    static_assert(offsetof(decal_params_t, drawable_ranges) == 144 && sizeof(decal_params_t) == 160);
+
+    // decals change the material, so they go with it
+    if(frame_context.settings.disable_material || frame_context.settings.debug_draw_flags) { return; }
+
+    const auto gathered_decals = vierkant::gather_decals(cull_result.scene, cull_result.layer_mask);
+    if(gathered_decals.empty()) { return; }
+
+    std::vector<vierkant::AABB> decal_boxes;
+    for(const auto &gathered: gathered_decals) { decal_boxes.push_back(gathered.aabb); }
+
+    // per drawable, the decals whose box overlaps its world-box
+    std::vector<glm::uvec2> drawable_ranges(cull_result.drawables.size(), glm::uvec2(0));
+    std::vector<uint32_t> decal_indices;
+
+    for(uint32_t i = 0; i < cull_result.drawables.size(); ++i)
+    {
+        const auto &drawable = cull_result.drawables[i];
+        const auto *object = cull_result.scene->object_by_id(cull_result.entity_map.at(drawable.id).id);
+        const auto *mesh_component = object ? object->get_component_ptr<vierkant::mesh_component_t>() : nullptr;
+        if(!drawable.mesh || !mesh_component || !mesh_component->receive_decals) { continue; }
+
+        const auto box =
+                drawable.mesh->entries[drawable.entry_index].bounding_box.transform(drawable.matrices.transform);
+        drawable_ranges[i].x = static_cast<uint32_t>(decal_indices.size());
+        drawable_ranges[i].y = vierkant::append_overlapping_decals(box, decal_boxes, decal_indices);
+    }
+    if(decal_indices.empty()) { return; }
+
+    // texture-index 0 (solid-white placeholder) means 'none'
+    std::vector<vierkant::ImagePtr> textures = {m_util_img_white};
+    std::unordered_map<vierkant::texture_key_t, uint32_t> texture_indices;
+    auto texture_index = [&](const vierkant::texture_key_t &key) -> uint32_t {
+        auto [it, inserted] = texture_indices.try_emplace(key, 0);
+        if(inserted)
+        {
+            if(auto img = cull_result.scene->asset_provider()->texture(key))
+            {
+                it->second = static_cast<uint32_t>(textures.size());
+                textures.push_back(std::move(img));
+            }
+        }
+        return it->second;
+    };
+
+    std::vector<vierkant::decal_t> decals;
+    for(const auto &gathered: gathered_decals)
+    {
+        decals.push_back(vierkant::resolve_decal_textures(gathered, cull_result.scene, texture_index));
+    }
+    frame_context.decals_buffer->set_data(decals);
+    frame_context.decal_indices_buffer->set_data(decal_indices);
+    frame_context.decal_ranges_buffer->set_data(drawable_ranges);
+
+    decal_params_t params = {};
+    params.camera_transform = mat4_cast(cull_result.camera->global_transform());
+    params.inverse_projection = glm::inverse(camera::projection_matrix(cull_result.camera.get()));
+    params.decals = frame_context.decals_buffer->device_address();
+    params.decal_indices = frame_context.decal_indices_buffer->device_address();
+    params.drawable_ranges = frame_context.decal_ranges_buffer->device_address();
+    params.num_drawables = static_cast<uint32_t>(drawable_ranges.size());
+    params.random_seed = m_decal_seed++;
+    frame_context.decal_param_ubo->set_data(&params, sizeof(params));
+
+    const auto &g_buffer = frame_context.g_buffer_post;
+    const std::array<vierkant::ImagePtr, 5> storage_images = {
+            g_buffer.color_attachment(G_BUFFER_OBJECT_ID), g_buffer.color_attachment(G_BUFFER_ALBEDO),
+            g_buffer.color_attachment(G_BUFFER_NORMAL), g_buffer.color_attachment(G_BUFFER_EMISSION),
+            g_buffer.color_attachment(G_BUFFER_AO_ROUGH_METAL)};
+
+    auto computable = m_decal_computable;
+    computable.extent = {vierkant::group_count(g_buffer.extent().width, m_decal_local_size.x),
+                         vierkant::group_count(g_buffer.extent().height, m_decal_local_size.y), 1};
+    computable.descriptors[0].buffers = {frame_context.decal_param_ubo};
+    computable.descriptors[1].images = {g_buffer.depth_attachment()};
+    for(uint32_t i = 0; i < storage_images.size(); ++i) { computable.descriptors[2 + i].images = {storage_images[i]}; }
+    computable.descriptors[7].images = std::move(textures);
+
+    // in-place read/write. layouts go back afterward, the recycled g-buffer commands expect them
+    const auto cmd = frame_context.cmd_lighting.handle();
+    vierkant::begin_label(cmd, {"PBRDeferred::decal_pass"});
+    std::array<VkImageLayout, 5> prev_layouts = {};
+
+    for(uint32_t i = 0; i < storage_images.size(); ++i)
+    {
+        prev_layouts[i] = storage_images[i]->image_layout();
+        storage_images[i]->barrier(VK_IMAGE_LAYOUT_GENERAL, cmd,
+                                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                           VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    }
+    m_decal_compute.dispatch({computable}, cmd);
+
+    // ambient-occlusion and lighting sample the result, the object-ids are read by picking and the overlay
+    for(uint32_t i = 0; i < storage_images.size(); ++i)
+    {
+        storage_images[i]->barrier(prev_layouts[i], cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                           VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                                           VK_ACCESS_2_TRANSFER_READ_BIT);
+    }
+    vierkant::end_label(cmd);
 }
 
 vierkant::ImagePtr PBRDeferred::post_fx_pass(const Object3DPtr &cam, const vierkant::ImagePtr &color,

@@ -5,7 +5,7 @@ import "ray/pixel_data";
 import "ray/bsdf_disney";
 import "ray/direct_lighting";
 import "ray/media_segment";
-import "ray/decal";
+import "utils/decal";
 
 import "utils/bsdf";
 import "utils/color";
@@ -508,9 +508,9 @@ void closest_hit(inout ray::payload_t payload, BuiltInTriangleIntersectionAttrib
         // decals replace the channels read above, before their first use
         if(ray::FEATURE_DECALS && entry->decal_count > 0)
         {
-            ray::decal_surface_t surface = {material.color.rgb, shading_normal, material.roughness,
-                                            material.metalness, material.emission.rgb * material.emission.a};
-            ray::apply_decals(surface, v.position, v.normal, NoV, payload.cone.width, trace_data.decals,
+            utils::decal_surface_t surface = {material.color.rgb, shading_normal, material.roughness,
+                                            material.metalness, material.emission.rgb * material.emission.a, 1.0};
+            utils::apply_decals(surface, v.position, v.normal, NoV, payload.cone.width, trace_data.decals,
                               trace_data.decal_indices, entry->decal_offset, entry->decal_count, u_textures,
                               rng_state);
             material.color.rgb = surface.albedo;

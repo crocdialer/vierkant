@@ -166,4 +166,38 @@ std::vector<gathered_decal_t> gather_decals(const vierkant::SceneConstPtr &scene
     return ret;
 }
 
+vierkant::decal_t resolve_decal_textures(const gathered_decal_t &gathered, const vierkant::SceneConstPtr &scene,
+                                         const std::function<uint32_t(const vierkant::texture_key_t &)> &texture_index)
+{
+    auto ret = gathered.decal;
+    if(const auto *material = scene->asset_provider()->material(gathered.material))
+    {
+        auto index_of = [&](vierkant::TextureType type) -> uint32_t {
+            auto it = material->texture_data.find(type);
+            if(it == material->texture_data.end()) { return 0; }
+            return texture_index({it->second.texture_id, it->second.sampler_id});
+        };
+        ret.base_color_index = index_of(vierkant::TextureType::Color);
+        ret.normal_index = index_of(vierkant::TextureType::Normal);
+        ret.ao_rough_metal_index = index_of(vierkant::TextureType::Ao_rough_metal);
+        ret.emission_index = index_of(vierkant::TextureType::Emission);
+    }
+    return ret;
+}
+
+uint32_t append_overlapping_decals(const vierkant::AABB &box, const std::vector<vierkant::AABB> &decal_boxes,
+                                   std::vector<uint32_t> &indices)
+{
+    const size_t num_before = indices.size();
+    for(uint32_t d = 0; d < decal_boxes.size(); ++d)
+    {
+        const auto &decal_box = decal_boxes[d];
+        if(glm::all(glm::lessThanEqual(decal_box.min, box.max)) && glm::all(glm::lessThanEqual(box.min, decal_box.max)))
+        {
+            indices.push_back(d);
+        }
+    }
+    return static_cast<uint32_t>(indices.size() - num_before);
+}
+
 }// namespace vierkant

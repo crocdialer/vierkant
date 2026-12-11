@@ -1,10 +1,48 @@
 module decal;
 
-import ray_common;
-import "../utils/random.slang";
+import "random.slang";
 
-namespace ray
+namespace utils
 {
+
+//! channels a decal can replace, same bits as the material texture-types
+public enum DecalChannel : uint
+{
+    Color = 0x01,
+    Normal = 0x02,
+    AoRoughMetal = 0x04,
+    Emission = 0x08
+};
+
+//! decal_t mirrors vierkant::decal_t (decal.hpp)
+public struct decal_t
+{
+    //! rows of the world -> box transform, box-space is [-1, 1]^3
+    public float4 world_to_box[3];
+
+    public float4 base_color;
+
+    public float3 emission;
+
+    public float roughness;
+    public float metalness;
+    public float occlusion;
+    public float albedo_mix;
+    public float normal_fade;
+    public float upper_fade;
+    public float lower_fade;
+
+    //! replaced channels, as DecalChannel
+    public uint channels;
+
+    //! indices into the bound texture-array, 0 means 'no texture'
+    public uint base_color_index;
+    public uint normal_index;
+    public uint ao_rough_metal_index;
+    public uint emission_index;
+
+    public float emissive_strength;
+};
 
 //! the surface-channels a decal can replace
 public struct decal_surface_t
@@ -19,6 +57,9 @@ public struct decal_surface_t
 
     //! emitted radiance, emissive-strength applied
     public float3 emission;
+
+    //! ambient-occlusion, unused by the path-tracer
+    public float occlusion;
 };
 
 //! sample a decal-texture, LOD from the footprint like the material-textures. 'lod_constant': uv-area per world-area
@@ -47,8 +88,10 @@ float4 sample_decal_texture(Sampler2D tex, float2 uv, float NoV, float footprint
  * @param   count       number of used elements of 'indices'
  * @param   textures    the bound texture-array
  * @param   rng_state   random-state
+ *
+ * @return  true if a decal was taken
  */
-public void apply_decals(inout decal_surface_t s, float3 p, float3 geo_normal, float NoV, float footprint,
+public bool apply_decals(inout decal_surface_t s, float3 p, float3 geo_normal, float NoV, float footprint,
                          Ptr<decal_t, Access.Read> decals, Ptr<uint, Access.Read> indices, uint first, uint count,
                          Sampler2D textures[], inout uint rng_state)
 {
@@ -82,10 +125,10 @@ public void apply_decals(inout decal_surface_t s, float3 p, float3 geo_normal, f
         // the color-alpha masks every channel
         if(utils::rnd(rng_state) >= color.a * fade) { continue; }
 
-        if((d->channels & uint(TextureTypeBits::Color)) != 0) { s.albedo = lerp(s.albedo, color.rgb, d->albedo_mix); }
+        if((d->channels & uint(DecalChannel::Color)) != 0) { s.albedo = lerp(s.albedo, color.rgb, d->albedo_mix); }
 
         // a normal needs a normal-map, the decal has no flat normal of its own
-        if((d->channels & uint(TextureTypeBits::Normal)) != 0 && d->normal_index != 0)
+        if((d->channels & uint(DecalChannel::Normal)) != 0 && d->normal_index != 0)
         {
             float3 n;
             n.xy = 2.0 * (sample_decal_texture(textures[NonUniformResourceIndex(d->normal_index)], uv, NoV, footprint,
@@ -101,21 +144,22 @@ public void apply_decals(inout decal_surface_t s, float3 p, float3 geo_normal, f
             s.normal = normalize(n + max(0, -dot(n, geo_normal) + 1e-3) * geo_normal);
         }
 
-        if((d->channels & uint(TextureTypeBits::AoRoughMetal)) != 0)
+        if((d->channels & uint(DecalChannel::AoRoughMetal)) != 0)
         {
-            float2 rough_metal = float2(1.0);
+            float3 ao_rough_metal = float3(1.0);
             if(d->ao_rough_metal_index != 0)
             {
-                rough_metal = sample_decal_texture(textures[NonUniformResourceIndex(d->ao_rough_metal_index)], uv, NoV,
-                                                   footprint, lod_constant)
-                                      .gb;
+                ao_rough_metal = sample_decal_texture(textures[NonUniformResourceIndex(d->ao_rough_metal_index)], uv,
+                                                      NoV, footprint, lod_constant)
+                                         .rgb;
             }
-            s.roughness = d->roughness * rough_metal.x;
-            s.metalness = d->metalness * rough_metal.y;
+            s.occlusion = d->occlusion * ao_rough_metal.x;
+            s.roughness = d->roughness * ao_rough_metal.y;
+            s.metalness = d->metalness * ao_rough_metal.z;
         }
 
         // same rule as materials: a texture scales a non-zero factor, or replaces a zero one
-        if((d->channels & uint(TextureTypeBits::Emission)) != 0)
+        if((d->channels & uint(DecalChannel::Emission)) != 0)
         {
             float3 emission = d->emission;
             if(d->emission_index != 0)
@@ -127,8 +171,9 @@ public void apply_decals(inout decal_surface_t s, float3 p, float3 geo_normal, f
             }
             s.emission = emission * d->emissive_strength;
         }
-        return;
+        return true;
     }
+    return false;
 }
 
-}// namespace ray
+}// namespace utils

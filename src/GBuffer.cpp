@@ -16,7 +16,7 @@ vierkant::Framebuffer create_g_buffer(const vierkant::DevicePtr &device, const V
     Image::Format color_format = {};
     color_format.extent = extent;
     color_format.format = VK_FORMAT_R8G8B8A8_UNORM;
-    color_format.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    color_format.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
     color_format.initial_layout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
     color_format.name = "albedo";
     g_buffer_attachments[G_BUFFER_ALBEDO] = vierkant::Image::create(device, color_format);
@@ -27,7 +27,8 @@ vierkant::Framebuffer create_g_buffer(const vierkant::DevicePtr &device, const V
     Image::Format emission_format = {};
     emission_format.extent = extent;
     emission_format.format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    emission_format.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    emission_format.usage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
     emission_format.initial_layout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
     emission_format.name = "emission";
     g_buffer_attachments[G_BUFFER_EMISSION] = vierkant::Image::create(device, emission_format);
@@ -36,7 +37,7 @@ vierkant::Framebuffer create_g_buffer(const vierkant::DevicePtr &device, const V
     Image::Format normal_format = {};
     normal_format.extent = extent;
     normal_format.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-    normal_format.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    normal_format.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
     normal_format.initial_layout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
     normal_format.name = "normals";
     g_buffer_attachments[G_BUFFER_NORMAL] = vierkant::Image::create(device, normal_format);

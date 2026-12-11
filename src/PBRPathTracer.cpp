@@ -957,20 +957,7 @@ void PBRPathTracer::update_acceleration_structures(PBRPathTracer::frame_context_
     frame_context.decals.clear();
     for(const auto &gathered: gathered_decals)
     {
-        auto decal = gathered.decal;
-        if(const auto *material = scene->asset_provider()->material(gathered.material))
-        {
-            auto index_of = [&](vierkant::TextureType type) -> uint32_t {
-                auto it = material->texture_data.find(type);
-                if(it == material->texture_data.end()) { return 0; }
-                return texture_index({it->second.texture_id, it->second.sampler_id});
-            };
-            decal.base_color_index = index_of(vierkant::TextureType::Color);
-            decal.normal_index = index_of(vierkant::TextureType::Normal);
-            decal.ao_rough_metal_index = index_of(vierkant::TextureType::Ao_rough_metal);
-            decal.emission_index = index_of(vierkant::TextureType::Emission);
-        }
-        frame_context.decals.push_back(decal);
+        frame_context.decals.push_back(vierkant::resolve_decal_textures(gathered, scene, texture_index));
     }
 }
 

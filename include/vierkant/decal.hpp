@@ -66,7 +66,7 @@ struct alignas(16) decal_t
 
     float emissive_strength;
 };
-static_assert(sizeof(decal_t) == 128, "decal_t layout must match shader-side (ray_common.slang)");
+static_assert(sizeof(decal_t) == 128, "decal_t layout must match shader-side (utils/decal.slang)");
 
 static inline decal_t convert_decal(const vierkant::decal_component_t &decal, const vierkant::material_t &material,
                                     const vierkant::transform_t &t)

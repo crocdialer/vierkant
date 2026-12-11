@@ -1,6 +1,7 @@
 #include <unordered_set>
 #include <vierkant/RayBuilder.hpp>
 #include <vierkant/Visitor.hpp>
+#include <vierkant/culling.hpp>
 #include <vierkant/gpu_timestamp_util.hpp>
 #include <vierkant/mesh_compute.hpp>
 #include <vierkant/micromap_compute.hpp>
@@ -684,20 +685,9 @@ RayBuilder::scene_acceleration_data_t RayBuilder::create_toplevel(const scene_ac
             // decals overlapping the entry's world-box. conservative, the shader tests the exact box
             if(params.decal_boxes && mesh_component.receive_decals)
             {
-                const auto entry_box = mesh_entry.bounding_box.transform(transform);
                 top_level_entry.decal_offset = static_cast<uint32_t>(ret.decal_indices.size());
-
-                for(uint32_t d = 0; d < params.decal_boxes->size(); ++d)
-                {
-                    const auto &box = (*params.decal_boxes)[d];
-                    if(glm::all(glm::lessThanEqual(box.min, entry_box.max)) &&
-                       glm::all(glm::lessThanEqual(entry_box.min, box.max)))
-                    {
-                        ret.decal_indices.push_back(d);
-                    }
-                }
-                top_level_entry.decal_count =
-                        static_cast<uint32_t>(ret.decal_indices.size()) - top_level_entry.decal_offset;
+                top_level_entry.decal_count = vierkant::append_overlapping_decals(
+                        mesh_entry.bounding_box.transform(transform), *params.decal_boxes, ret.decal_indices);
                 if(top_level_entry.decal_count) { material_features |= static_cast<uint32_t>(MaterialFeature::Decals); }
             }
             entries.push_back(top_level_entry);
