@@ -155,6 +155,9 @@ struct material_t
     bool operator==(const vierkant::material_t &other) const = default;
 };
 
+//! true if the material binds texture_id as its normal-map
+bool binds_normal_map(const vierkant::material_t &material, const vierkant::TextureId &texture_id);
+
 struct texture_sampler_t
 {
     enum class Filter

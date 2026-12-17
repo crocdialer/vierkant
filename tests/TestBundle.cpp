@@ -37,8 +37,8 @@ vierkant::model::model_assets_t dummy_assets()
 //! a scoped temp-directory, removed on destruction.
 struct temp_dir_t
 {
-    std::filesystem::path path = std::filesystem::temp_directory_path() /
-                                 ("vierkant_bundle_test_" + std::to_string(std::random_device()()));
+    std::filesystem::path path =
+            std::filesystem::temp_directory_path() / ("vierkant_bundle_test_" + std::to_string(std::random_device()()));
     temp_dir_t() { std::filesystem::create_directories(path); }
     ~temp_dir_t() { std::filesystem::remove_all(path); }
 };
@@ -217,6 +217,10 @@ TEST(Bundle, texture_filename_covers_key_and_params)
     // compression-flag and mode both participate
     EXPECT_NE(base, vierkant::texture_bundle_filename(key, false, vierkant::bcn::BC7));
     EXPECT_NE(base, vierkant::texture_bundle_filename(key, true, vierkant::bcn::BC5));
+
+    // mode is ignored for uncompressed textures
+    EXPECT_EQ(vierkant::texture_bundle_filename(key, false, vierkant::bcn::BC7),
+              vierkant::texture_bundle_filename(key, false, vierkant::bcn::BC5));
 
     // same filename in a different directory must not collide
     EXPECT_NE(base, vierkant::texture_bundle_filename("textures/metal/albedo.png", true, vierkant::bcn::BC7));

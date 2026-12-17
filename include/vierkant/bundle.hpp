@@ -83,8 +83,7 @@ std::string texture_bundle_filename(const std::filesystem::path &image_key, bool
                                     vierkant::bcn::CompressionMode mode);
 
 //! compute the canonical cache-filename for an environment-map (e.g. "sky.hdr_<hash>.4ke").
-std::string environment_bundle_filename(const std::filesystem::path &image_key, VkFormat format,
-                                        uint32_t lambert_size);
+std::string environment_bundle_filename(const std::filesystem::path &image_key, VkFormat format, uint32_t lambert_size);
 
 //! load a model-file and bake a self-contained asset-bundle (CPU-only, no Vulkan device required).
 std::optional<vierkant::model::model_assets_t> create_model_bundle(const std::filesystem::path &model_path,

@@ -21,10 +21,6 @@ constexpr char g_environment_store_path[] = "environments";
 constexpr char g_zip_path[] = "cache.zip";
 constexpr char g_file_suffix_model[] = "4km";
 
-//! block-compression mode used for imported images. an image is not bound to a material-slot at
-//! import-time, so the normal-map/BC5 choice the model-loader makes is not available here.
-constexpr auto g_texture_compression_mode = vierkant::bcn::BC7;
-
 //! environment-cubemaps are baked into a renderable float-format, then stored block-compressed.
 //! BC6H is 8x smaller than RGBA16F and, unlike B10G11R11, does not band on smooth sky-gradients.
 constexpr VkFormat g_environment_storage_format = VK_FORMAT_BC6H_UFLOAT_BLOCK;
@@ -37,10 +33,11 @@ std::filesystem::path VierkantEd::material_bundle_path(const std::string &scene_
     return m_project_root / g_cache_path / g_material_store_path / file_name;
 }
 
-std::filesystem::path VierkantEd::texture_bundle_path(const std::string &image_key) const
+std::filesystem::path VierkantEd::texture_bundle_path(const std::string &image_key,
+                                                      vierkant::bcn::CompressionMode mode) const
 {
     return m_project_root / g_cache_path / g_texture_store_path /
-           vierkant::texture_bundle_filename(image_key, m_settings.texture_compression, g_texture_compression_mode);
+           vierkant::texture_bundle_filename(image_key, m_settings.texture_compression, mode);
 }
 
 std::filesystem::path VierkantEd::environment_bundle_path(const std::string &image_key) const
@@ -199,13 +196,14 @@ void VierkantEd::load_model(const load_model_params_t &params)
     background_queue().post(load_task);
 }
 
-VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::string &key)
+VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::string &key,
+                                                                 vierkant::bcn::CompressionMode mode)
 {
     load_texture_result_t ret = {};
     ret.texture_id = vierkant::TextureId::from_name(key);
 
     const bool compress = m_settings.texture_compression;
-    const auto cache_path = texture_bundle_path(key);
+    const auto cache_path = texture_bundle_path(key, mode);
 
     auto texture = load_texture_bundle(cache_path);
     bool cache_created = false;
@@ -225,12 +223,15 @@ VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::stri
         {
             vierkant::bcn::compress_info_t compress_info = {};
             compress_info.image = img;
-            compress_info.mode = g_texture_compression_mode;
+            compress_info.mode = mode;
             compress_info.generate_mipmaps = true;
             compress_info.delegate_fn = [this](const auto &fn) { return background_queue().post(fn); };
             texture = vierkant::bcn::compress(compress_info);
         }
-        else { texture = img; }
+        else
+        {
+            texture = img;
+        }
         cache_created = true;
     }
 
@@ -255,9 +256,8 @@ VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::stri
 
     if(cache_created && m_settings.cache_mesh_bundles)
     {
-        background_queue().post([this, texture = std::move(*texture), cache_path] {
-            save_texture_bundle(texture, cache_path);
-        });
+        background_queue().post(
+                [this, texture = std::move(*texture), cache_path] { save_texture_bundle(texture, cache_path); });
     }
     return ret;
 }
@@ -269,7 +269,8 @@ void VierkantEd::load_texture(const std::string &path)
     auto load_img_fn = [this, key] {
         ++m_num_loading;
         auto start_time = std::chrono::steady_clock::now();
-        auto result = load_texture_asset(key);
+        // no material binds a fresh import yet. scene-load picks BC5 once one uses it as normal-map
+        auto result = load_texture_asset(key, vierkant::bcn::BC7);
 
         if(!result.gpu_texture)
         {
@@ -281,8 +282,7 @@ void VierkantEd::load_texture(const std::string &path)
             // an imported image is a project-asset: it is referenced by path and kept alive by the
             // texture-roots handed to prune_assets, even while no material binds it yet.
             m_texture_paths[result.texture_id] = key;
-            m_scene->asset_provider()->add_texture({result.texture_id, vierkant::SamplerId::nil()},
-                                                  result.gpu_texture);
+            m_scene->asset_provider()->add_texture({result.texture_id, vierkant::SamplerId::nil()}, result.gpu_texture);
 
             auto dur = double_second(std::chrono::steady_clock::now() - start_time);
             spdlog::debug("loaded image '{}' ({}) -- ({:03.2f})", key, result.texture_id.str(), dur.count());
@@ -390,7 +390,10 @@ void VierkantEd::load_environment(const std::string &path)
                 }
             }
         }
-        else { spdlog::warn("could not load environment: {}", key); }
+        else
+        {
+            spdlog::warn("could not load environment: {}", key);
+        }
 
         main_queue().post([this, key, skybox, conv_lambert, conv_ggx, start_time]() {
             m_scene->set_environment(skybox);
@@ -687,7 +690,12 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
                 // stored id is the identity this scene's materials reference, so key on it.
                 for(const auto &[tex_id, key]: asset.scene_data.texture_paths)
                 {
-                    auto result = load_texture_asset(key);
+                    // like the model-loader: BC5 if any material uses the image as normal-map
+                    bool is_normal_map = std::ranges::any_of(std::views::values(asset.scene_data.materials),
+                                                             [&tex_id](const auto &m) {
+                                                                 return vierkant::binds_normal_map(m, tex_id);
+                                                             });
+                    auto result = load_texture_asset(key, is_normal_map ? vierkant::bcn::BC5 : vierkant::bcn::BC7);
 
                     if(!result.gpu_texture)
                     {
@@ -784,8 +792,7 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
                         if(cam && cam->has_component<vierkant::camera_component_t>()) { m_render_camera = cam; }
                         else
                         {
-                            spdlog::warn("scene-data: active_camera ({}) does not resolve to a camera",
-                                         *active_camera);
+                            spdlog::warn("scene-data: active_camera ({}) does not resolve to a camera", *active_camera);
                         }
                     }
 
@@ -908,10 +915,9 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
         if(m_settings.opacity_micromaps) { omm_params = vierkant::model::omm_gen_params_t{}; }
 
         // canonical cache-path for filename+params (hash uses filename() only), search existing bundle
-        std::filesystem::path bundle_path =
-                m_project_root / g_cache_path / g_model_store_path /
-                vierkant::model_bundle_filename(abs, m_settings.mesh_buffer_params,
-                                                       m_settings.texture_compression, omm_params);
+        std::filesystem::path bundle_path = m_project_root / g_cache_path / g_model_store_path /
+                                            vierkant::model_bundle_filename(abs, m_settings.mesh_buffer_params,
+                                                                            m_settings.texture_compression, omm_params);
 
         auto mesh_id = vierkant::MeshId::from_name(key);
         bool bundle_created = false;
@@ -923,10 +929,10 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
             // seed asset-ids from the stable project-key (not the machine-local absolute path), so
             // baked texture/material/sampler-ids survive project relocation
             vierkant::bundle_params_t bundle_params = {.mesh_buffer_params = m_settings.mesh_buffer_params,
-                                                              .compress_textures = m_settings.texture_compression,
-                                                              .omm_params = omm_params,
-                                                              .id_seed = key,
-                                                              .pool = &background_queue()};
+                                                       .compress_textures = m_settings.texture_compression,
+                                                       .omm_params = omm_params,
+                                                       .id_seed = key,
+                                                       .pool = &background_queue()};
             model_assets = vierkant::create_model_bundle(abs, bundle_params);
 
             if(!model_assets)
@@ -999,14 +1005,14 @@ std::optional<std::filesystem::path> VierkantEd::zip_archive_path() const
 }
 
 void VierkantEd::save_asset_bundle(const vierkant::model::model_assets_t &mesh_assets,
-                                  const std::filesystem::path &path) const
+                                   const std::filesystem::path &path) const
 { vierkant::save_bundle_file(mesh_assets, path, zip_archive_path()); }
 
 std::optional<vierkant::model::model_assets_t> VierkantEd::load_asset_bundle(const std::filesystem::path &path) const
 { return vierkant::load_model_bundle_file(path, m_project_root / g_zip_path); }
 
 void VierkantEd::save_material_bundle(const vierkant::material_data_t &material_data,
-                                     const std::filesystem::path &path) const
+                                      const std::filesystem::path &path) const
 { vierkant::save_bundle_file(material_data, path, zip_archive_path()); }
 
 std::optional<vierkant::material_data_t> VierkantEd::load_material_bundle(const std::filesystem::path &path) const
@@ -1148,11 +1154,15 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
     if(result.count("color-mode"))
     {
         using ColorMode = vierkant::SwapChain::ColorMode;
-        const std::map<std::string, ColorMode> color_modes = {
-                {"sdr", ColorMode::SDR}, {"sdr10", ColorMode::SDR10}, {"hdr10", ColorMode::HDR10}};
+        const std::map<std::string, ColorMode> color_modes = {{"sdr", ColorMode::SDR},
+                                                              {"sdr10", ColorMode::SDR10},
+                                                              {"hdr10", ColorMode::HDR10}};
         auto it = color_modes.find(result["color-mode"].as<std::string>());
         if(it != color_modes.end()) { m_settings.window_info.color_mode = it->second; }
-        else { spdlog::warn("unknown color-mode: {}", result["color-mode"].as<std::string>()); }
+        else
+        {
+            spdlog::warn("unknown color-mode: {}", result["color-mode"].as<std::string>());
+        }
     }
     if(result.count("font")) { m_settings.font_url = result["font"].as<std::string>(); }
     if(result.count("font-size")) { m_settings.ui_font_scale = result["font-size"].as<float>(); }
