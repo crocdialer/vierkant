@@ -70,13 +70,8 @@ bool compress_textures(vierkant::model::model_assets_t &mesh_assets, crocore::Th
     size_t num_pixels = 0;
 
     auto check_normal_map = [&mesh_assets](TextureId tex_id) -> bool {
-        return std::ranges::any_of(mesh_assets.materials.begin(), mesh_assets.materials.end(),
-                                   [&tex_id](const auto &m) -> bool
-
-                                   {
-                                       auto it = m.texture_data.find(TextureType::Normal);
-                                       return it != m.texture_data.end() && it->second.texture_id == tex_id;
-                                   });
+        return std::ranges::any_of(mesh_assets.materials,
+                                   [&tex_id](const auto &m) { return vierkant::binds_normal_map(m, tex_id); });
     };
 
     for(auto &[tex_id, texture_variant]: mesh_assets.textures)

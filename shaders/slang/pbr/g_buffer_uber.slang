@@ -117,7 +117,7 @@ FragOutput fragment_main(nointerpolation in renderer::index_bundle_t indices,
                                    .Sample(vertex_in.tex_coord)
                                    .xy -
                            float2(0.5));
-        normal.z = sqrt(1.0 - normal.x * normal.x - normal.y * normal.y);
+        normal.z = sqrt(max(0.0, 1.0 - normal.x * normal.x - normal.y * normal.y));
 
         float3 t = normalize(vertex_in.tangent.xyz);
         float3 n = normalize(vertex_in.normal);

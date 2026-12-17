@@ -198,7 +198,7 @@ private:
     };
 
     //! load an image from a project-key, via the texture-cache. bakes and caches on a miss.
-    load_texture_result_t load_texture_asset(const std::string &key);
+    load_texture_result_t load_texture_asset(const std::string &key, vierkant::bcn::CompressionMode mode);
 
     void load_texture(const std::string &path);
 
@@ -239,7 +239,7 @@ private:
     std::filesystem::path material_bundle_path(const std::string &scene_path) const;
 
     //! derived cache-path for an imported image, under the project-root cache.
-    std::filesystem::path texture_bundle_path(const std::string &image_key) const;
+    std::filesystem::path texture_bundle_path(const std::string &image_key, vierkant::bcn::CompressionMode mode) const;
 
     //! derived cache-path for an environment-map's cubemaps, under the project-root cache.
     std::filesystem::path environment_bundle_path(const std::string &image_key) const;

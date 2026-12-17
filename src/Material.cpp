@@ -8,6 +8,12 @@
 namespace vierkant
 {
 
+bool binds_normal_map(const vierkant::material_t &material, const vierkant::TextureId &texture_id)
+{
+    auto it = material.texture_data.find(TextureType::Normal);
+    return it != material.texture_data.end() && it->second.texture_id == texture_id;
+}
+
 }// namespace vierkant
 
 using vierkant::hash_combine;

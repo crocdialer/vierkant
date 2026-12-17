@@ -192,7 +192,8 @@ std::string texture_bundle_filename(const std::filesystem::path &image_key, bool
     size_t hash_val = std::hash<std::string>()(image_key.generic_string());
     vierkant::hash_combine(hash_val, texture_schema_version);
     vierkant::hash_combine(hash_val, compress_texture);
-    vierkant::hash_combine(hash_val, static_cast<uint32_t>(mode));
+    // mode only shapes compressed pixels
+    if(compress_texture) { vierkant::hash_combine(hash_val, static_cast<uint32_t>(mode)); }
     return std::format("{}_{}.{}", image_key.filename().string(), hash_val, texture_bundle_file_suffix);
 }
 
