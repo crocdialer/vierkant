@@ -39,7 +39,7 @@ float screenspace_occlusion(float2 coord, float3 eye_normal, float ssao_radius, 
     for(int i = 0; i < SSAO_KERNEL_SIZE; i++)
     {
         float2 Xi = frac(utils::Hammersley(i, SSAO_KERNEL_SIZE) + float2(sample_offset));
-        float3 direction = mul(frame, utils::sample_hemisphere_cosine(Xi));
+        float3 direction = mul(utils::sample_hemisphere_cosine(Xi), frame);
 
         float3 new_pos = position + direction * ssao_radius;
         float4 clip_coord = mul(ubo[0].projection, float4(new_pos, 1.0));
