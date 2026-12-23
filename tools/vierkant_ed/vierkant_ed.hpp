@@ -12,13 +12,13 @@
 #include <filesystem>
 #include <spdlog/spdlog.h>
 #include <vierkant/CameraControl.hpp>
-#include <vierkant/bundle.hpp>
 #include <vierkant/PBRDeferred.hpp>
 #include <vierkant/PBRPathTracer.hpp>
 #include <vierkant/imgui/imgui_util.h>
 #include <vierkant/object_overlay.hpp>
 #include <vierkant/physics_context.hpp>
 #include <vierkant/physics_debug_draw.hpp>
+#include <vierkant/project.hpp>
 
 class VierkantEd : public crocore::Application
 {
@@ -65,11 +65,8 @@ public:
         vierkant::PBRPathTracer::settings_t path_tracer_settings = {};
         vierkant::DisplayOutput::settings_t display_settings = {};
 
-        vierkant::mesh_buffer_params_t mesh_buffer_params = {.remap_indices = false,
-                                                             .optimize_vertex_cache = true,
-                                                             .generate_lods = false,
-                                                             .generate_meshlets = false,
-                                                             .pack_vertices = true};
+        //! bake-settings in use. those stored with a project take precedence, see load_project_settings
+        vierkant::bake_settings_t bake = {};
 
         bool draw_ui = true;
 
@@ -85,11 +82,6 @@ public:
         uint32_t helper_flags = s_default_helper_flags;
 
         bool path_tracing = false;
-
-        bool texture_compression = false;
-
-        //! bake opacity-micromaps (OMM) for alpha-masked geometry and feed them to the path-tracer
-        bool opacity_micromaps = false;
 
         bool cache_mesh_bundles = false;
 
@@ -227,22 +219,8 @@ private:
     //! project-root helpers (P1). establish the root once from the top-scene (or --project-root).
     void establish_project_root(const std::filesystem::path &top_scene_path);
 
-    //! convert an on-disk path into a portable, root-relative asset-key (forward-slashes). paths
-    //! outside the project-root are kept absolute and a warning is logged. this is the single string
-    //! persisted in scene-data and fed to `from_name`. only apply to freshly-ingested filesystem paths.
-    std::string project_key(const std::filesystem::path &p) const;
-
-    //! resolve an asset-key back to an openable path (relative keys join the project-root).
-    std::filesystem::path resolve(const std::string &key) const;
-
-    //! derived (texture-)bundle path for a scene, under the project-root cache.
-    std::filesystem::path material_bundle_path(const std::string &scene_path) const;
-
-    //! derived cache-path for an imported image, under the project-root cache.
-    std::filesystem::path texture_bundle_path(const std::string &image_key, vierkant::bcn::CompressionMode mode) const;
-
-    //! derived cache-path for an environment-map's cubemaps, under the project-root cache.
-    std::filesystem::path environment_bundle_path(const std::string &image_key) const;
+    //! bake-settings stored with the project take precedence over those in our settings.
+    void load_project_settings();
 
     //! optional zip-archive path under the project-root, depending on the cache_zip_archive setting.
     std::optional<std::filesystem::path> zip_archive_path() const;
@@ -294,16 +272,11 @@ private:
     //! so this is the renderable format the convolutions render into, not what ends up resident.
     VkFormat m_hdr_texture_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
-    //! edge-length of the diffuse (lambert) environment-convolution. folded into the environment
-    //! cache-key, so changing it re-bakes.
-    static constexpr uint32_t s_lambert_size = 128;
-
     VkBufferUsageFlags m_mesh_buffer_flags = 0;
 
-    vierkant::material_t m_primitive_material;
-    const vierkant::TextureId m_primitive_texture_id = vierkant::TextureId::from_name("primitive_texture");
+    vierkant::primitive_assets_t m_primitive_assets;
     const vierkant::TextureId m_noise_texture_id = vierkant::TextureId::from_name("noise_texture");
-    vierkant::ImagePtr m_primitive_texture, m_environment_texture, m_noise_texture;
+    vierkant::ImagePtr m_environment_texture, m_noise_texture;
 
     //! host-side texture/sampler store kept for bundle-serialization;
     //! materials + the GPU-side runtime store are owned by the AssetProvider (m_asset_provider)
@@ -382,10 +355,10 @@ private:
 
     //! project-root all scene-data asset-paths are stored relative to and resolved against (P1).
     //! established once per session from the top-scene dir, CWD, or an explicit --project-root.
-    std::filesystem::path m_project_root = std::filesystem::current_path();
+    vierkant::project_paths_t m_project;
     bool m_project_root_explicit = false;
 
-    // track of scene/model/image-paths (stored as root-relative asset-keys, see project_key/resolve)
+    // track of scene/model/image-paths (stored as root-relative asset-keys, see project_paths_t)
     std::map<vierkant::MeshId, std::filesystem::path> m_model_paths;
     std::map<vierkant::SceneId, std::filesystem::path> m_scene_paths;
     std::map<vierkant::TextureId, std::filesystem::path> m_texture_paths;
@@ -410,9 +383,9 @@ void serialize(Archive &ar, VierkantEd::settings_t &settings)
        cereal::make_nvp("ui_font_scale", settings.ui_font_scale),
        cereal::make_optional_nvp("helper_flags", settings.helper_flags, VierkantEd::s_default_helper_flags),
        cereal::make_nvp("path_tracing", settings.path_tracing),
-       cereal::make_nvp("texture_compression", settings.texture_compression),
-       cereal::make_optional_nvp("opacity_micromaps", settings.opacity_micromaps),
-       cereal::make_nvp("mesh_buffer_params", settings.mesh_buffer_params),
+       cereal::make_nvp("texture_compression", settings.bake.compress_textures),
+       cereal::make_optional_nvp("opacity_micromaps", settings.bake.opacity_micromaps),
+       cereal::make_nvp("mesh_buffer_params", settings.bake.mesh_buffer_params),
        cereal::make_nvp("cache_mesh_bundles", settings.cache_mesh_bundles),
        cereal::make_nvp("cache_zip_archive", settings.cache_zip_archive),
        cereal::make_nvp("enable_raytracing_pipeline_features", settings.enable_raytracing_pipeline_features),

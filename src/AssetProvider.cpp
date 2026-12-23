@@ -3,6 +3,30 @@
 namespace vierkant
 {
 
+constexpr char g_primitive_material_name[] = "primitive_material";
+
+primitive_assets_t create_primitive_assets(const DevicePtr &device)
+{
+    // 4x4 black/white checkerboard
+    constexpr uint32_t black = 0xFF000000, white = 0xFFFFFFFF;
+    constexpr uint32_t pixels[] = {white, black, white, black, black, white, black, white,
+                                   white, black, white, black, black, white, black, white};
+
+    vierkant::Image::Format fmt;
+    fmt.extent = {4, 4, 1};
+    fmt.format = VK_FORMAT_R8G8B8A8_UNORM;
+    fmt.use_mipmap = true;
+    fmt.sampler_state.mag_filter = VK_FILTER_NEAREST;
+
+    primitive_assets_t ret;
+    ret.texture_key = {TextureId::from_name("primitive_texture"), SamplerId::nil()};
+    ret.texture = vierkant::Image::create(device, pixels, fmt);
+    ret.material.name = g_primitive_material_name;
+    ret.material.id = MaterialId::from_name(ret.material.name);
+    ret.material.texture_data[TextureType::Color].texture_id = ret.texture_key.texture_id;
+    return ret;
+}
+
 AssetProviderPtr AssetProvider::create() { return AssetProviderPtr(new AssetProvider()); }
 
 void AssetProvider::add_material(material_t m) { m_materials[m.id] = std::move(m); }
@@ -103,7 +127,7 @@ MeshPtr AssetProvider::primitive_mesh(primitive_type type)
 
     // deterministic name-based ids, so scene-serialization can reference primitives
     mesh->id = MeshId::from_name(primitive_names().at(type));
-    mesh->material_ids = {MaterialId::from_name("primitive_material")};
+    mesh->material_ids = {MaterialId::from_name(g_primitive_material_name)};
     m_primitive_meshes[type] = mesh;
     return mesh;
 }

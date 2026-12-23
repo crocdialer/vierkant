@@ -295,8 +295,9 @@ void VierkantEd::create_graphics_pipeline()
 
     if(!pbr_render_info.conv_lambert)
     {
-        pbr_render_info.conv_lambert = vierkant::create_convolution_lambert(
-                m_device, fallback_env, s_lambert_size, m_hdr_texture_format, m_queue_image_loading);
+        pbr_render_info.conv_lambert =
+                vierkant::create_convolution_lambert(m_device, fallback_env, vierkant::environment_lambert_size,
+                                                     m_hdr_texture_format, m_queue_image_loading);
     }
     if(!pbr_render_info.conv_ggx)
     {
@@ -360,40 +361,16 @@ void VierkantEd::create_graphics_pipeline()
 
 void VierkantEd::create_texture_image()
 {
-    //    // try to fetch cool image
-    //    auto http_response = netzer::http::get(g_texture_url);
-
-    crocore::ImagePtr img;
-    vierkant::Image::Format fmt;
-
-    //    // create from downloaded data
-    //    if(!http_response.data.empty()) { img = crocore::create_image_from_data(http_response.data, 4); }
-    //    else
-    {
-        // create 4x4 black/white checkerboard image
-        uint32_t v[] = {0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF,
-                        0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF};
-
-        img = crocore::Image_<uint8_t>::create(reinterpret_cast<uint8_t *>(v), 4, 4, 4);
-        fmt.sampler_state.mag_filter = VK_FILTER_NEAREST;
-        fmt.format = VK_FORMAT_R8G8B8A8_UNORM;
-    }
-    fmt.extent = {img->width(), img->height(), 1};
-    fmt.use_mipmap = true;
-    m_primitive_texture = vierkant::Image::create(m_device, img->data(), fmt);
+    m_primitive_assets = vierkant::create_primitive_assets(m_device);
     m_environment_texture =
             vierkant::cubemap_neutral_environment(m_device, 256, m_device->queue(), true, m_hdr_texture_format);
     m_scene->set_environment(m_environment_texture);
-    m_scene->asset_provider()->add_texture({m_primitive_texture_id, vierkant::SamplerId::nil()}, m_primitive_texture);
-
-    m_primitive_material.name = "primitive_material";
-    m_primitive_material.id = vierkant::MaterialId::from_name(m_primitive_material.name);
-    m_primitive_material.texture_data[vierkant::TextureType::Color].texture_id = m_primitive_texture_id;
+    m_scene->asset_provider()->add_texture(m_primitive_assets.texture_key, m_primitive_assets.texture);
 
     // primitive-meshes are created lazily by the asset-provider, using our device + canonical buffer-params
     m_scene->asset_provider()->set_mesh_factory([this](const vierkant::GeometryConstPtr &geom) {
         vierkant::Mesh::create_info_t mesh_create_info = {};
-        mesh_create_info.mesh_buffer_params = m_settings.mesh_buffer_params;
+        mesh_create_info.mesh_buffer_params = m_settings.bake.mesh_buffer_params;
         mesh_create_info.buffer_usage_flags = m_mesh_buffer_flags;
         return vierkant::Mesh::create_from_geometry(m_device, geom, mesh_create_info);
     });

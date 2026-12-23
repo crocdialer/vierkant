@@ -1,7 +1,6 @@
 #include "vierkant_ed.hpp"
 #include <crocore/filesystem.hpp>
 #include <cxxopts.hpp>
-#include <format>
 #include <fstream>
 #include <vierkant/Visitor.hpp>
 #include <vierkant/cubemap_utils.hpp>
@@ -13,39 +12,6 @@
 
 using double_second = std::chrono::duration<double>;
 
-constexpr char g_cache_path[] = "cache";
-constexpr char g_model_store_path[] = "models";
-constexpr char g_material_store_path[] = "materials";
-constexpr char g_texture_store_path[] = "textures";
-constexpr char g_environment_store_path[] = "environments";
-constexpr char g_zip_path[] = "cache.zip";
-constexpr char g_file_suffix_model[] = "4km";
-
-//! environment-cubemaps are baked into a renderable float-format, then stored block-compressed.
-//! BC6H is 8x smaller than RGBA16F and, unlike B10G11R11, does not band on smooth sky-gradients.
-constexpr VkFormat g_environment_storage_format = VK_FORMAT_BC6H_UFLOAT_BLOCK;
-
-std::filesystem::path VierkantEd::material_bundle_path(const std::string &scene_path) const
-{
-    auto file_name = std::format(
-            "{}.{}", crocore::filesystem::remove_extension(crocore::filesystem::get_filename_part(scene_path)),
-            g_file_suffix_model);
-    return m_project_root / g_cache_path / g_material_store_path / file_name;
-}
-
-std::filesystem::path VierkantEd::texture_bundle_path(const std::string &image_key,
-                                                      vierkant::bcn::CompressionMode mode) const
-{
-    return m_project_root / g_cache_path / g_texture_store_path /
-           vierkant::texture_bundle_filename(image_key, m_settings.texture_compression, mode);
-}
-
-std::filesystem::path VierkantEd::environment_bundle_path(const std::string &image_key) const
-{
-    return m_project_root / g_cache_path / g_environment_store_path /
-           vierkant::environment_bundle_filename(image_key, g_environment_storage_format, s_lambert_size);
-}
-
 void VierkantEd::establish_project_root(const std::filesystem::path &top_scene_path)
 {
     // an explicit --project-root always wins and is never overridden by a scene-open.
@@ -54,33 +20,18 @@ void VierkantEd::establish_project_root(const std::filesystem::path &top_scene_p
     if(!top_scene_path.empty())
     {
         auto abs = std::filesystem::weakly_canonical(std::filesystem::absolute(top_scene_path));
-        m_project_root = abs.parent_path();
+        m_project.root = abs.parent_path();
     }
     else
     {
-        m_project_root = std::filesystem::current_path();
+        m_project.root = std::filesystem::current_path();
     }
-    spdlog::debug("project root: {}", m_project_root.string());
+    spdlog::debug("project root: {}", m_project.root.string());
 }
 
-std::string VierkantEd::project_key(const std::filesystem::path &p) const
+void VierkantEd::load_project_settings()
 {
-    if(p.empty()) { return {}; }
-
-    auto abs = std::filesystem::weakly_canonical(std::filesystem::absolute(p));
-
-    // lexically under the root? -> portable, root-relative key. else keep absolute + warn.
-    auto rel = abs.lexically_relative(m_project_root);
-    if(!rel.empty() && *rel.begin() != "..") { return rel.generic_string(); }
-
-    spdlog::warn("asset outside project-root, not portable: {}", abs.string());
-    return abs.generic_string();
-}
-
-std::filesystem::path VierkantEd::resolve(const std::string &key) const
-{
-    std::filesystem::path k(key);
-    return k.is_absolute() ? k : (m_project_root / k);
+    if(auto bake = vierkant::load_bake_settings(m_project.bake_settings())) { m_settings.bake = *bake; }
 }
 
 void VierkantEd::add_to_recent_files(const std::filesystem::path &f)
@@ -202,8 +153,8 @@ VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::stri
     load_texture_result_t ret = {};
     ret.texture_id = vierkant::TextureId::from_name(key);
 
-    const bool compress = m_settings.texture_compression;
-    const auto cache_path = texture_bundle_path(key, mode);
+    const bool compress = m_settings.bake.compress_textures;
+    const auto cache_path = m_project.texture_bundle(key, m_settings.bake, mode);
 
     auto texture = load_texture_bundle(cache_path);
     bool cache_created = false;
@@ -211,7 +162,7 @@ VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::stri
     if(!texture)
     {
         spdlog::debug("loading image '{}'", key);
-        auto img = crocore::create_image_from_file(resolve(key).string(), compress ? 0 : 4);
+        auto img = crocore::create_image_from_file(m_project.resolve(key).string(), compress ? 0 : 4);
 
         if(!img)
         {
@@ -264,7 +215,7 @@ VierkantEd::load_texture_result_t VierkantEd::load_texture_asset(const std::stri
 
 void VierkantEd::load_texture(const std::string &path)
 {
-    auto key = project_key(path);
+    auto key = m_project.key(path);
 
     auto load_img_fn = [this, key] {
         ++m_num_loading;
@@ -294,7 +245,7 @@ void VierkantEd::load_texture(const std::string &path)
 
 void VierkantEd::load_environment(const std::string &path)
 {
-    auto key = project_key(path);
+    auto key = m_project.key(path);
 
     auto load_task = [this, key]() {
         ++m_num_loading;
@@ -302,7 +253,7 @@ void VierkantEd::load_environment(const std::string &path)
         auto start_time = std::chrono::steady_clock::now();
 
         vierkant::ImagePtr skybox, conv_lambert, conv_ggx;
-        const auto cache_path = environment_bundle_path(key);
+        const auto cache_path = m_project.environment_bundle(key);
 
         // the ggx roughness-cascade takes 1024 importance-samples per texel, so a cache-hit here
         // skips by far the most expensive part of opening a scene.
@@ -313,7 +264,7 @@ void VierkantEd::load_environment(const std::string &path)
             conv_lambert = vierkant::upload_cubemap(m_device, env_assets->conv_lambert, m_queue_image_loading);
             conv_ggx = vierkant::upload_cubemap(m_device, env_assets->conv_ggx, m_queue_image_loading);
         }
-        else if(auto img = crocore::create_image_from_file(resolve(key).string(), 4))
+        else if(auto img = crocore::create_image_from_file(m_project.resolve(key).string(), 4))
         {
             // acquire lock for image-queue // TODO: a bit more fine-grained!?
             auto lock = std::lock_guard(*m_device->queue_asset(m_queue_image_loading)->mutex);
@@ -357,8 +308,9 @@ void VierkantEd::load_environment(const std::string &path)
 
             if(skybox)
             {
-                conv_lambert = vierkant::create_convolution_lambert(m_device, skybox, s_lambert_size,
-                                                                    m_hdr_texture_format, m_queue_image_loading);
+                conv_lambert =
+                        vierkant::create_convolution_lambert(m_device, skybox, vierkant::environment_lambert_size,
+                                                             m_hdr_texture_format, m_queue_image_loading);
                 conv_ggx = vierkant::create_convolution_ggx(m_device, skybox, skybox->width(), m_hdr_texture_format,
                                                             m_queue_image_loading);
 
@@ -492,7 +444,7 @@ void VierkantEd::load_file(const std::string &path, bool clear)
         case crocore::filesystem::FileType::MODEL:
         {
             add_to_recent_files(path);
-            load_model_params_t load_params = {project_key(path)};
+            load_model_params_t load_params = {m_project.key(path)};
             load_params.clear_scene = clear;
             load_model(load_params);
             break;
@@ -510,7 +462,7 @@ void VierkantEd::load_file(const std::string &path, bool clear)
                     }
                     add_to_recent_files(path);
                     vierkant::SceneId scene_id;
-                    m_scene_paths[scene_id] = project_key(path);
+                    m_scene_paths[scene_id] = m_project.key(path);
                     build_scene(loaded_scene, clear, scene_id);
                 }
             }
@@ -524,7 +476,10 @@ void VierkantEd::save_scene(std::filesystem::path path)
     // handle empty path: fall back to the current scene-key, resolved to an openable path.
     if(path.empty())
     {
-        if(auto it = m_scene_paths.find(m_scene_id); it != m_scene_paths.end()) { path = resolve(it->second.string()); }
+        if(auto it = m_scene_paths.find(m_scene_id); it != m_scene_paths.end())
+        {
+            path = m_project.resolve(it->second.string());
+        }
         else
         {
             spdlog::warn("{}: unable to figure out save-path", __func__);
@@ -532,7 +487,7 @@ void VierkantEd::save_scene(std::filesystem::path path)
         }
     }
     spdlog::debug("save scene: {}", path.string());
-    m_scene_paths[m_scene_id] = project_key(path);
+    m_scene_paths[m_scene_id] = m_project.key(path);
 
     // scene traversal
     auto data = vierkant::create_scene_data(*m_scene->root(), m_render_camera.get());
@@ -541,7 +496,7 @@ void VierkantEd::save_scene(std::filesystem::path path)
 
     // derived (texture-)bundle savepath under the project-root cache. no longer stored in the
     // scene-JSON (recomputed on load from the scene-filename) -> removes a persisted path (W4).
-    auto material_path = material_bundle_path(path.string());
+    auto material_path = m_project.material_bundle(path.string());
 
     // lightsource-assets
     data.lights = m_scene->asset_provider()->lights();
@@ -578,6 +533,9 @@ void VierkantEd::save_scene(std::filesystem::path path)
         vierkant::save_scene_data(ofs, data);
     } catch(std::exception &e) { spdlog::error(e.what()); }
 
+    // applications sharing this project need the same settings to find its cached assets
+    vierkant::save_bake_settings(m_settings.bake, m_project.bake_settings());
+
     // path-backed images are reloadable from their source via the texture-cache, so the scene-bundle
     // keeps only textures that have no source-file (e.g. procedural ones).
     vierkant::material_data_t texture_bundle;
@@ -597,7 +555,7 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
         // load background (resolve the stored env-key to an openable path)
         if(scene_data_in && clear_scene && !scene_data_in->environment_path.empty())
         {
-            load_file(resolve(scene_data_in->environment_path).string(), false);
+            load_file(m_project.resolve(scene_data_in->environment_path).string(), false);
         }
 
         struct scene_data_assets_t
@@ -626,7 +584,7 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
             auto sub_scenes = vierkant::load_sub_scenes(scene_assets[0].scene_data,
                                                         [this](vierkant::SceneId id, const std::string &p) {
                                                             m_scene_paths[id] = p;
-                                                            return load_scene_data(resolve(p));
+                                                            return load_scene_data(m_project.resolve(p));
                                                         });
             for(auto &sub_scene: sub_scenes)
             {
@@ -652,7 +610,7 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
                 // load the derived texture-bundle for scene and sub-scenes. its path is no longer
                 // stored in the scene-JSON (W4) -> recompute from the scene-key. fall back to any
                 // legacy stored path for pre-P1 scenes.
-                auto bundle_key = !asset.scene_key.empty() ? material_bundle_path(asset.scene_key).string()
+                auto bundle_key = !asset.scene_key.empty() ? m_project.material_bundle(asset.scene_key).string()
                                                            : asset.scene_data.material_bundle_path;
                 if(auto material_data = load_material_bundle(bundle_key))
                 {
@@ -751,7 +709,7 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
         {
             auto cube_result = load_mesh("cube");
             scene_assets[0].meshes[cube_result.mesh->id] = cube_result.mesh;
-            scene_assets[0].material_data.materials[m_primitive_material.id] = m_primitive_material;
+            scene_assets[0].material_data.materials[m_primitive_assets.material.id] = m_primitive_assets.material;
             vierkant::scene_node_t node = {};
             node.name = "cube";
             node.mesh_state = {vierkant::MeshId::from_name(node.name)};
@@ -865,8 +823,8 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
                     // drop assets from the previous scene (keeping the material-library roots), then
                     // re-assert the always-present primitives
                     m_scene->prune_assets(library_materials, library_lights, library_textures);
-                    provider->add_material(m_primitive_material);
-                    provider->add_texture({m_primitive_texture_id, vierkant::SamplerId::nil()}, m_primitive_texture);
+                    provider->add_material(m_primitive_assets.material);
+                    provider->add_texture(m_primitive_assets.texture_key, m_primitive_assets.texture);
                     provider->add_texture({m_noise_texture_id, vierkant::SamplerId::nil()}, m_noise_texture);
                 }
             }
@@ -896,7 +854,7 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
         {
             is_primitive = true;
             result.mesh = m_scene->asset_provider()->primitive_mesh(prim_type);
-            result.materials = {{m_primitive_material.id, m_primitive_material}};
+            result.materials = {{m_primitive_assets.material.id, m_primitive_assets.material}};
             break;
         }
     }
@@ -907,17 +865,14 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
         // 'path' is a project-key (root-relative, portable). identity is seeded from that key,
         // while all file-I/O happens against the key resolved to an absolute path.
         const std::string key = path.generic_string();
-        const std::filesystem::path abs = resolve(key);
+        const std::filesystem::path abs = m_project.resolve(key);
         spdlog::debug("loading model '{}'", abs.string());
 
         // opt-in to CPU opacity-micromap baking (alpha-masked geometry only)
-        std::optional<vierkant::model::omm_gen_params_t> omm_params;
-        if(m_settings.opacity_micromaps) { omm_params = vierkant::model::omm_gen_params_t{}; }
+        const auto omm_params = m_settings.bake.omm_params();
 
         // canonical cache-path for filename+params (hash uses filename() only), search existing bundle
-        std::filesystem::path bundle_path = m_project_root / g_cache_path / g_model_store_path /
-                                            vierkant::model_bundle_filename(abs, m_settings.mesh_buffer_params,
-                                                                            m_settings.texture_compression, omm_params);
+        std::filesystem::path bundle_path = m_project.model_bundle(key, m_settings.bake);
 
         auto mesh_id = vierkant::MeshId::from_name(key);
         bool bundle_created = false;
@@ -928,8 +883,8 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
             // load model-file and bake a self-contained asset-bundle (lods/meshlets/texture-compression)
             // seed asset-ids from the stable project-key (not the machine-local absolute path), so
             // baked texture/material/sampler-ids survive project relocation
-            vierkant::bundle_params_t bundle_params = {.mesh_buffer_params = m_settings.mesh_buffer_params,
-                                                       .compress_textures = m_settings.texture_compression,
+            vierkant::bundle_params_t bundle_params = {.mesh_buffer_params = m_settings.bake.mesh_buffer_params,
+                                                       .compress_textures = m_settings.bake.compress_textures,
                                                        .omm_params = omm_params,
                                                        .id_seed = key,
                                                        .pool = &background_queue()};
@@ -946,7 +901,7 @@ vierkant::model::load_mesh_result_t VierkantEd::load_mesh(const std::filesystem:
         vierkant::model::load_mesh_params_t load_params = {};
         load_params.device = m_device;
         load_params.load_queue = m_queue_model_loading;
-        load_params.mesh_buffers_params = m_settings.mesh_buffer_params;
+        load_params.mesh_buffers_params = m_settings.bake.mesh_buffer_params;
         load_params.buffer_flags = m_mesh_buffer_flags;
 
         // forward OMM params; load_mesh adopts pre-baked bundle data if present, else live-bakes
@@ -1000,7 +955,7 @@ std::optional<vierkant::scene_data_t> VierkantEd::load_scene_data(const std::fil
 
 std::optional<std::filesystem::path> VierkantEd::zip_archive_path() const
 {
-    if(m_settings.cache_zip_archive) { return m_project_root / g_zip_path; }
+    if(m_settings.cache_zip_archive) { return m_project.zip_archive(); }
     return {};
 }
 
@@ -1009,21 +964,21 @@ void VierkantEd::save_asset_bundle(const vierkant::model::model_assets_t &mesh_a
 { vierkant::save_bundle_file(mesh_assets, path, zip_archive_path()); }
 
 std::optional<vierkant::model::model_assets_t> VierkantEd::load_asset_bundle(const std::filesystem::path &path) const
-{ return vierkant::load_model_bundle_file(path, m_project_root / g_zip_path); }
+{ return vierkant::load_model_bundle_file(path, m_project.zip_archive()); }
 
 void VierkantEd::save_material_bundle(const vierkant::material_data_t &material_data,
                                       const std::filesystem::path &path) const
 { vierkant::save_bundle_file(material_data, path, zip_archive_path()); }
 
 std::optional<vierkant::material_data_t> VierkantEd::load_material_bundle(const std::filesystem::path &path) const
-{ return vierkant::load_material_bundle_file(path, m_project_root / g_zip_path); }
+{ return vierkant::load_material_bundle_file(path, m_project.zip_archive()); }
 
 void VierkantEd::save_texture_bundle(const vierkant::texture_variant_t &texture,
                                      const std::filesystem::path &path) const
 { vierkant::save_bundle_file(texture, path, zip_archive_path()); }
 
 std::optional<vierkant::texture_variant_t> VierkantEd::load_texture_bundle(const std::filesystem::path &path) const
-{ return vierkant::load_texture_bundle_file(path, m_project_root / g_zip_path); }
+{ return vierkant::load_texture_bundle_file(path, m_project.zip_archive()); }
 
 void VierkantEd::save_environment_bundle(const vierkant::environment_assets_t &assets,
                                          const std::filesystem::path &path) const
@@ -1031,7 +986,7 @@ void VierkantEd::save_environment_bundle(const vierkant::environment_assets_t &a
 
 std::optional<vierkant::environment_assets_t>
 VierkantEd::load_environment_bundle(const std::filesystem::path &path) const
-{ return vierkant::load_environment_bundle_file(path, m_project_root / g_zip_path); }
+{ return vierkant::load_environment_bundle_file(path, m_project.zip_archive()); }
 
 bool VierkantEd::parse_override_settings(int argc, char *argv[])
 {
@@ -1081,10 +1036,10 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
     // scene-file's parent dir becomes the root; else it stays CWD (default). set once per session.
     if(result.count("project-root"))
     {
-        m_project_root =
+        m_project.root =
                 std::filesystem::weakly_canonical(std::filesystem::absolute(result["project-root"].as<std::string>()));
         m_project_root_explicit = true;
-        spdlog::debug("project root (explicit): {}", m_project_root.string());
+        spdlog::debug("project root (explicit): {}", m_project.root.string());
     }
 
     if(result.count("files"))
@@ -1108,12 +1063,12 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
         {
             switch(crocore::filesystem::get_file_type(f))
             {
-                case crocore::filesystem::FileType::IMAGE: m_scene_data.environment_path = project_key(f); break;
+                case crocore::filesystem::FileType::IMAGE: m_scene_data.environment_path = m_project.key(f); break;
 
                 case crocore::filesystem::FileType::MODEL:
                 {
                     vierkant::MeshId mesh_id;
-                    m_scene_data.model_paths = {{mesh_id, project_key(f)}};
+                    m_scene_data.model_paths = {{mesh_id, m_project.key(f)}};
                     vierkant::scene_node_t node = {};
                     node.name = std::filesystem::path(f).filename().string();
                     node.mesh_state = {mesh_id};
@@ -1129,13 +1084,16 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
                         m_scene_data = *scene_data;
                         // remember the real top-scene key so the derived bundle-path resolves (setup()
                         // otherwise defaults this to s_default_scene_path).
-                        m_scene_paths[m_scene_id] = project_key(f);
+                        m_scene_paths[m_scene_id] = m_project.key(f);
                     }
                 }
                 break;
             }
         }
     }
+
+    // the project-root is final from here on
+    load_project_settings();
 
     // print usage
     if(result.count("help"))

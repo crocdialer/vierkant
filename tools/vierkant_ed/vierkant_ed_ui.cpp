@@ -433,6 +433,7 @@ void VierkantEd::create_ui()
                 {
                     spdlog::warn("menu: reload");
                     if(auto settings = load_settings()) { m_settings = std::move(*settings); }
+                    load_project_settings();
                     create_camera_controls();
                     if(m_settings.path_tracing) { m_scene_renderer = m_path_tracer; }
                     else
@@ -483,12 +484,12 @@ void VierkantEd::create_ui()
                     }
 
                     ImGui::Checkbox("draw view-controls", &m_settings.ui_draw_view_controls);
-                    ImGui::Checkbox("texture compression", &m_settings.texture_compression);
-                    ImGui::Checkbox("opacity micromaps", &m_settings.opacity_micromaps);
-                    ImGui::Checkbox("remap indices", &m_settings.mesh_buffer_params.remap_indices);
-                    ImGui::Checkbox("optimize vertex cache", &m_settings.mesh_buffer_params.optimize_vertex_cache);
-                    ImGui::Checkbox("generate mesh-LODs", &m_settings.mesh_buffer_params.generate_lods);
-                    ImGui::Checkbox("generate meshlets", &m_settings.mesh_buffer_params.generate_meshlets);
+                    ImGui::Checkbox("texture compression", &m_settings.bake.compress_textures);
+                    ImGui::Checkbox("opacity micromaps", &m_settings.bake.opacity_micromaps);
+                    ImGui::Checkbox("remap indices", &m_settings.bake.mesh_buffer_params.remap_indices);
+                    ImGui::Checkbox("optimize vertex cache", &m_settings.bake.mesh_buffer_params.optimize_vertex_cache);
+                    ImGui::Checkbox("generate mesh-LODs", &m_settings.bake.mesh_buffer_params.generate_lods);
+                    ImGui::Checkbox("generate meshlets", &m_settings.bake.mesh_buffer_params.generate_meshlets);
                     ImGui::Checkbox("cache mesh-bundles", &m_settings.cache_mesh_bundles);
                     ImGui::Checkbox("zip-compress bundles", &m_settings.cache_zip_archive);
 
