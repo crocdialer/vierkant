@@ -6,12 +6,16 @@
 #include <spdlog/spdlog.h>
 
 #include <vierkant/SceneLoader.hpp>
+#include <vierkant/cubemap_utils.hpp>
 
 namespace vierkant
 {
 
 //! enough to keep the shared pool busy, but limits the number of models held in memory while baking
 constexpr size_t g_max_asset_threads = 8;
+
+//! format the environment-cubemaps are baked in. has to be renderable, they are stored and sampled block-compressed.
+constexpr VkFormat g_environment_bake_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 //! post a load-task. exceptions are logged and yield an empty result.
 template<typename Fn>
@@ -27,14 +31,6 @@ static auto post_load(crocore::ThreadPoolClassic &pool, const std::string &key, 
             return {};
         }
     });
-}
-
-static std::optional<vierkant::scene_data_t> load_scene_file(const std::filesystem::path &path)
-{
-    std::ifstream file_stream(path);
-    if(!file_stream) { return {}; }
-    spdlog::debug("loading scene: {}", path.string());
-    return vierkant::load_scene_data(file_stream);
 }
 
 static std::optional<vierkant::primitive_type> find_primitive(const std::string &key)
@@ -78,25 +74,27 @@ void SceneLoader::register_primitives(vierkant::AssetProvider &provider) const
     });
 }
 
-std::future<std::optional<loaded_scene_t>> SceneLoader::load_scene(const std::string &key)
+std::future<std::optional<loaded_scene_t>> SceneLoader::load_scene(const std::string &key, bool with_environment)
 {
-    return post_load(m_scene_pool, key, [this, key, params = settings]() -> std::optional<loaded_scene_t> {
-        auto scene_data = load_scene_file(m_info.project.resolve(key));
-        if(!scene_data)
-        {
-            spdlog::warn("could not load scene: {}", key);
-            return {};
-        }
-        return load_scene_impl(std::move(*scene_data), key, params);
-    });
+    return post_load(m_scene_pool, key,
+                     [this, key, with_environment, params = settings]() -> std::optional<loaded_scene_t> {
+                         auto scene_data = vierkant::load_scene_data(m_info.project.resolve(key));
+                         if(!scene_data)
+                         {
+                             spdlog::warn("could not load scene: {}", key);
+                             return {};
+                         }
+                         return load_scene_impl(std::move(*scene_data), key, with_environment, params);
+                     });
 }
 
 std::future<std::optional<loaded_scene_t>> SceneLoader::load_scene(vierkant::scene_data_t scene_data,
-                                                                   const std::string &key)
+                                                                   const std::string &key, bool with_environment)
 {
-    return post_load(m_scene_pool, key, [this, scene_data = std::move(scene_data), key, params = settings]() mutable {
-        return load_scene_impl(std::move(scene_data), key, params);
-    });
+    return post_load(m_scene_pool, key,
+                     [this, scene_data = std::move(scene_data), key, with_environment, params = settings]() mutable {
+                         return load_scene_impl(std::move(scene_data), key, with_environment, params);
+                     });
 }
 
 std::future<std::optional<loaded_model_t>> SceneLoader::load_model(const std::string &key)
@@ -113,8 +111,13 @@ std::future<std::optional<loaded_texture_t>> SceneLoader::load_texture(const std
     });
 }
 
+std::future<std::optional<loaded_environment_t>> SceneLoader::load_environment(const std::string &key)
+{
+    return post_load(m_asset_pool, key, [this, key, params = settings] { return load_environment_impl(key, params); });
+}
+
 std::optional<loaded_scene_t> SceneLoader::load_scene_impl(vierkant::scene_data_t scene_data, const std::string &key,
-                                                           const settings_t &params)
+                                                           bool with_environment, const settings_t &params)
 {
     loaded_scene_t ret;
     auto &top_scene = ret.sources.emplace_back();
@@ -122,17 +125,24 @@ std::optional<loaded_scene_t> SceneLoader::load_scene_impl(vierkant::scene_data_
     top_scene.scene_data = std::move(scene_data);
 
     // a path is kept even if its file fails to load, so a save keeps the reference.
-    auto sub_scenes = vierkant::load_sub_scenes(top_scene.scene_data,
-                                                [this, &ret](vierkant::SceneId id, const std::string &sub_scene_key) {
-                                                    ret.scene_paths[id] = sub_scene_key;
-                                                    return load_scene_file(m_info.project.resolve(sub_scene_key));
-                                                });
+    auto sub_scenes = vierkant::load_sub_scenes(
+            top_scene.scene_data, [this, &ret](vierkant::SceneId id, const std::string &sub_scene_key) {
+                ret.scene_paths[id] = sub_scene_key;
+                return vierkant::load_scene_data(m_info.project.resolve(sub_scene_key));
+            });
     for(auto &sub_scene: sub_scenes)
     {
         auto &source = ret.sources.emplace_back();
         source.scene_id = sub_scene.scene_id;
         source.key = std::move(sub_scene.path);
         source.scene_data = std::move(sub_scene.scene_data);
+    }
+
+    std::future<std::optional<loaded_environment_t>> environment_future;
+    if(const auto &env_key = ret.sources.front().scene_data.environment_path; with_environment && !env_key.empty())
+    {
+        environment_future = post_load(m_asset_pool, env_key,
+                                       [this, env_key, params] { return load_environment_impl(env_key, params); });
     }
 
     // models load concurrently, each only once
@@ -184,6 +194,7 @@ std::optional<loaded_scene_t> SceneLoader::load_scene_impl(vierkant::scene_data_
     {
         if(auto model = model_future.get()) { ret.models[model_key] = std::move(*model); }
     }
+    if(environment_future.valid()) { ret.environment = environment_future.get(); }
     if(m_stop) { return {}; }
     return ret;
 }
@@ -281,6 +292,94 @@ vierkant::ImagePtr SceneLoader::load_texture_impl(const std::string &key, vierka
     return ret;
 }
 
+std::optional<loaded_environment_t> SceneLoader::load_environment_impl(const std::string &key,
+                                                                       const settings_t &params) const
+{
+    if(m_stop) { return {}; }
+
+    // the ggx roughness-cascade takes 1024 importance-samples per texel, so a cache-hit here
+    // skips by far the most expensive part of opening a scene.
+    const auto cache_path = m_info.project.environment_bundle(key);
+    auto assets = vierkant::load_environment_bundle_file(cache_path, m_info.project.zip_archive());
+    const bool cached = assets.has_value();
+
+    if(!cached) { assets = bake_environment(m_info.project.resolve(key)); }
+    if(!assets)
+    {
+        spdlog::warn("could not load environment: {}", key);
+        return {};
+    }
+
+    loaded_environment_t ret;
+    ret.key = key;
+    {
+        auto lock = std::lock_guard(*m_info.device->queue_asset(m_info.image_queue)->mutex);
+        ret.skybox = vierkant::upload_cubemap(m_info.device, assets->skybox, m_info.image_queue);
+        ret.conv_lambert = vierkant::upload_cubemap(m_info.device, assets->conv_lambert, m_info.image_queue);
+        ret.conv_ggx = vierkant::upload_cubemap(m_info.device, assets->conv_ggx, m_info.image_queue);
+    }
+    if(!cached && params.write_cache) { save_bundle(std::move(*assets), cache_path, params); }
+    return ret;
+}
+
+std::optional<vierkant::environment_assets_t> SceneLoader::bake_environment(const std::filesystem::path &path) const
+{
+    const auto &device = m_info.device;
+    auto *const queue = m_info.image_queue;
+    constexpr auto format = g_environment_bake_format;
+
+    auto img = crocore::create_image_from_file(path.string(), 4);
+    if(!img) { return {}; }
+    const bool use_float = (img->num_bytes() / (img->width() * img->height() * img->num_components())) > 1;
+
+    // TODO: a bit more fine-grained!?
+    auto lock = std::lock_guard(*device->queue_asset(queue)->mutex);
+
+    auto command_pool = vierkant::create_command_pool(device, vierkant::Device::Queue::GRAPHICS,
+                                                      VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
+    vierkant::ImagePtr skybox;
+    {
+        auto cmd_buf = vierkant::CommandBuffer(device, command_pool.get());
+        cmd_buf.begin();
+
+        vierkant::Image::Format fmt = {};
+        fmt.extent = {img->width(), img->height(), 1};
+        fmt.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        fmt.format = use_float ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+        fmt.initial_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        fmt.initial_cmd_buffer = cmd_buf.handle();
+        auto panorama = vierkant::Image::create(device, nullptr, fmt);
+
+        auto buf = vierkant::Buffer::create(device, img->data(), img->num_bytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                            VMA_MEMORY_USAGE_CPU_ONLY);
+
+        // copy and layout transition
+        panorama->copy_from(buf, cmd_buf.handle());
+        panorama->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, cmd_buf.handle());
+        cmd_buf.submit(queue);
+
+        // derive sane resolution for cube from panorama-width
+        const uint32_t res = crocore::next_pow_2(std::max(img->width(), img->height()) / 4);
+        skybox = vierkant::cubemap_from_panorama(device, panorama, queue, res, true, format);
+    }
+    if(!skybox) { return {}; }
+
+    auto conv_lambert = vierkant::create_convolution_lambert(device, skybox, environment_lambert_size, format, queue);
+    auto conv_ggx = vierkant::create_convolution_ggx(device, skybox, skybox->width(), format, queue);
+
+    auto cmd_buf = vierkant::CommandBuffer(device, command_pool.get());
+    cmd_buf.begin();
+    conv_lambert->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, cmd_buf.handle());
+    conv_ggx->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, cmd_buf.handle());
+    cmd_buf.submit(queue, true);
+
+    // block-compress on the gpu, where the cubemaps already are: only the blocks are read back,
+    // and rendering from them makes this first run match every cached one.
+    return vierkant::environment_assets_t{.skybox = vierkant::compress_cubemap(skybox, queue),
+                                          .conv_lambert = vierkant::compress_cubemap(conv_lambert, queue),
+                                          .conv_ggx = vierkant::compress_cubemap(conv_ggx, queue)};
+}
+
 vierkant::ImagePtr SceneLoader::upload(const vierkant::texture_variant_t &texture) const
 {
     vierkant::Image::Format fmt;
@@ -302,14 +401,17 @@ vierkant::ImagePtr SceneLoader::upload(const vierkant::texture_variant_t &textur
             texture);
 }
 
+std::optional<std::filesystem::path> SceneLoader::zip_archive(const settings_t &params) const
+{
+    if(params.zip_cache) { return m_info.project.zip_archive(); }
+    return {};
+}
+
 template<typename T>
 void SceneLoader::save_bundle(T assets, const std::filesystem::path &path, const settings_t &params) const
 {
-    std::optional<std::filesystem::path> zip_archive;
-    if(params.zip_cache) { zip_archive = m_info.project.zip_archive(); }
-
-    auto save_fn = [assets = std::move(assets), path, zip_archive = std::move(zip_archive)] {
-        vierkant::save_bundle_file(assets, path, zip_archive);
+    auto save_fn = [assets = std::move(assets), path, zip = zip_archive(params)] {
+        vierkant::save_bundle_file(assets, path, zip);
     };
     if(m_info.pool) { m_info.pool->post(std::move(save_fn)); }
     else
@@ -351,6 +453,13 @@ vierkant::TextureId SceneLoader::commit(vierkant::Scene &scene, loaded_texture_t
     scene.asset_provider()->add_texture({texture_id, vierkant::SamplerId::nil()}, std::move(loaded.image));
     m_texture_paths[texture_id] = std::move(loaded.key);
     return texture_id;
+}
+
+loaded_environment_t SceneLoader::commit(vierkant::Scene &scene, loaded_environment_t &&loaded)
+{
+    scene.set_environment(loaded.skybox);
+    m_environment_path = loaded.key;
+    return std::move(loaded);
 }
 
 SceneLoader::scene_instance_t SceneLoader::commit(vierkant::Scene &scene, loaded_scene_t &&loaded, CommitMode mode)
@@ -402,6 +511,12 @@ SceneLoader::scene_instance_t SceneLoader::commit(vierkant::Scene &scene, loaded
         scene.root()->name = top_objects.root->name.empty() ? "scene" : top_objects.root->name;
         scene.environment_factor = top_source.scene_data.environment_factor;
         ret.root = scene.root();
+
+        // without an own environment, a scene keeps the current one
+        if(loaded.environment) { ret.environment = commit(scene, std::move(*loaded.environment)); }
+
+        // the path is kept even if its file fails to load, so a save keeps the reference
+        if(const auto &path = top_source.scene_data.environment_path; !path.empty()) { m_environment_path = path; }
 
         m_material_data = {};
         m_texture_paths.clear();
@@ -469,6 +584,65 @@ SceneLoader::scene_instance_t SceneLoader::commit(vierkant::Scene &scene, loaded
         register_primitives(provider);
     }
     return ret;
+}
+
+bool SceneLoader::save_scene(const vierkant::Scene &scene, const std::string &key,
+                             const vierkant::Object3D *active_camera) const
+{
+    const auto path = m_info.project.resolve(key);
+    const auto &provider = *scene.asset_provider();
+    spdlog::debug("save scene: {}", path.string());
+
+    auto data = vierkant::create_scene_data(*scene.root(), active_camera);
+    data.environment_path = m_environment_path;
+    data.environment_factor = scene.environment_factor;
+    data.lights = provider.lights();
+    data.materials = provider.materials();
+    data.texture_samplers = m_material_data.texture_samplers;
+    data.texture_paths = {m_texture_paths.begin(), m_texture_paths.end()};
+
+    // paths of the sub-scenes and models the nodes reference
+    for(const auto &node: data.nodes)
+    {
+        if(node.scene_id)
+        {
+            if(auto it = m_scene_paths.find(*node.scene_id); it != m_scene_paths.end())
+            {
+                data.scene_paths.insert(*it);
+            }
+        }
+        if(node.mesh_state)
+        {
+            if(auto it = m_model_paths.find(node.mesh_state->mesh_id); it != m_model_paths.end())
+            {
+                data.model_paths.insert(*it);
+            }
+        }
+    }
+
+    bool success = false;
+    {
+        std::ofstream file_stream(path);
+        try
+        {
+            vierkant::save_scene_data(file_stream, data);
+            file_stream.close();
+            success = static_cast<bool>(file_stream);
+        } catch(const std::exception &e) { spdlog::error(e.what()); }
+    }
+    if(!success) { spdlog::error("could not write scene: {}", path.string()); }
+
+    // applications sharing this project need the same settings to find its cached assets
+    vierkant::save_bake_settings(settings.bake, m_info.project.bake_settings());
+
+    // image-files are loaded again, so the bundle only keeps textures without one (e.g. procedural ones).
+    vierkant::material_data_t texture_bundle;
+    for(const auto &[tex_id, texture]: m_material_data.textures)
+    {
+        if(!m_texture_paths.contains(tex_id)) { texture_bundle.textures[tex_id] = texture; }
+    }
+    vierkant::save_bundle_file(texture_bundle, m_info.project.material_bundle(key), zip_archive(settings));
+    return success;
 }
 
 }// namespace vierkant

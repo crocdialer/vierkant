@@ -190,25 +190,13 @@ private:
 
     static std::optional<settings_t> load_settings(const std::filesystem::path &path = "settings.json");
 
-    void save_material_bundle(const vierkant::material_data_t &material_data, const std::filesystem::path &path) const;
-
-    void save_environment_bundle(const vierkant::environment_assets_t &assets, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::environment_assets_t> load_environment_bundle(const std::filesystem::path &path) const;
-
     //! project-root helpers (P1). establish the root once from the top-scene (or --project-root).
     void establish_project_root(const std::filesystem::path &top_scene_path);
 
     //! bake-settings stored with the project take precedence over those in our settings.
     void load_project_settings();
 
-    //! optional zip-archive path under the project-root, depending on the cache_zip_archive setting.
-    std::optional<std::filesystem::path> zip_archive_path() const;
-
-    void save_scene(std::filesystem::path path = {});
-
-    static std::optional<vierkant::scene_data_t>
-    load_scene_data(const std::filesystem::path &path = s_default_scene_path);
+    void save_scene(const std::filesystem::path &path = {});
 
     //! load everything 'scene_data' references and add it to our scene, optionally replacing the current content
     void build_scene(const std::optional<vierkant::scene_data_t> &scene_data, bool clear_scene,

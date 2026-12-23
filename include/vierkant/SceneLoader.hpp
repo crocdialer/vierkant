@@ -39,6 +39,16 @@ struct loaded_texture_t
     vierkant::ImagePtr image;
 };
 
+//! cubemaps for a loaded environment-map
+struct loaded_environment_t
+{
+    std::string key;
+    vierkant::ImagePtr skybox;
+
+    //! diffuse and specular convolutions, used by PBRDeferred::set_environment
+    vierkant::ImagePtr conv_lambert, conv_ggx;
+};
+
 //! a loaded scene with everything it references, not part of a scene yet
 struct loaded_scene_t
 {
@@ -67,10 +77,14 @@ struct loaded_scene_t
 
     //! models used by any source. those that failed to load are missing
     std::unordered_map<std::string, loaded_model_t> models;
+
+    //! environment of the top scene, if requested and available
+    std::optional<loaded_environment_t> environment;
 };
 
 /**
- * @brief   SceneLoader loads scenes, models and textures of a project, using its asset-cache.
+ * @brief   SceneLoader loads and saves scenes of a project, along with their models, textures and environments.
+ *          everything expensive is stored in the project's asset-cache.
  *
  * loading is split in two halves:
  * - load_xxx: returns immediately. the work happens on other threads, and does not touch any scene.
@@ -119,10 +133,10 @@ public:
     //! what to do with existing content of a scene
     enum class CommitMode
     {
-        //! remove all objects, and assets that are not used anymore
+        //! remove all objects, and assets that are not used anymore. also replaces the environment
         Replace,
 
-        //! keep everything, add the loaded scene as one object
+        //! keep everything including the environment, add the loaded scene as one object
         Add
     };
 
@@ -133,6 +147,9 @@ public:
 
         //! optional camera the scene was saved with
         vierkant::Object3DPtr active_camera;
+
+        //! the new environment, already set for the scene. renderers might need its convolutions
+        std::optional<loaded_environment_t> environment;
     };
 
     static SceneLoaderPtr create(const create_info_t &create_info);
@@ -142,10 +159,12 @@ public:
     SceneLoader &operator=(const SceneLoader &) = delete;
 
     //! load a scene-file and everything it references. missing models, images and sub-scenes are skipped.
-    std::future<std::optional<loaded_scene_t>> load_scene(const std::string &key);
+    //! the environment is only useful with CommitMode::Replace.
+    std::future<std::optional<loaded_scene_t>> load_scene(const std::string &key, bool with_environment = true);
 
     //! as above, for existing scene-data. an empty key means there is no scene-file.
-    std::future<std::optional<loaded_scene_t>> load_scene(vierkant::scene_data_t scene_data, const std::string &key);
+    std::future<std::optional<loaded_scene_t>> load_scene(vierkant::scene_data_t scene_data, const std::string &key,
+                                                          bool with_environment = true);
 
     //! load a model-file, or a primitive by its name.
     std::future<std::optional<loaded_model_t>> load_model(const std::string &key);
@@ -153,6 +172,9 @@ public:
     //! load an image-file. use BC5 for normal-maps and BC7 otherwise.
     std::future<std::optional<loaded_texture_t>> load_texture(const std::string &key,
                                                               vierkant::bcn::CompressionMode mode);
+
+    //! load an equirectangular environment-map, and derive cubemaps for rendering.
+    std::future<std::optional<loaded_environment_t>> load_environment(const std::string &key);
 
     //! create objects for a loaded scene and register its assets.
     scene_instance_t commit(vierkant::Scene &scene, loaded_scene_t &&loaded, CommitMode mode);
@@ -163,16 +185,23 @@ public:
     //! register a loaded texture. returns the id to reference it with.
     vierkant::TextureId commit(vierkant::Scene &scene, loaded_texture_t &&loaded);
 
+    //! use a loaded environment for a scene.
+    loaded_environment_t commit(vierkant::Scene &scene, loaded_environment_t &&loaded);
+
+    //! save a scene-file, a material-bundle with textures that have no image-file, and the project's bake-settings.
+    //! paths are stored for everything that was committed before. returns false if the scene-file could not be written.
+    bool save_scene(const vierkant::Scene &scene, const std::string &key,
+                    const vierkant::Object3D *active_camera = nullptr) const;
+
     //! register what built-in primitives need: a default-material and a factory for their meshes.
     void register_primitives(vierkant::AssetProvider &provider) const;
 
-    //! keys of all committed models, scenes and textures
+    //! keys of everything that was committed
     [[nodiscard]] const std::map<vierkant::MeshId, std::string> &model_paths() const { return m_model_paths; }
     [[nodiscard]] const std::map<vierkant::SceneId, std::string> &scene_paths() const { return m_scene_paths; }
     [[nodiscard]] const std::map<vierkant::TextureId, std::string> &texture_paths() const { return m_texture_paths; }
 
-    //! host-side textures and samplers from material-bundles, required for saving a scene
-    [[nodiscard]] const vierkant::material_data_t &material_data() const { return m_material_data; }
+    [[nodiscard]] const std::string &environment_path() const { return m_environment_path; }
 
     //! opacity-micromaps of all committed models. the reference stays valid, e.g. for PBRPathTracer::settings_t
     [[nodiscard]] const vierkant::model::mesh_omm_cache_t &omm_cache() const { return m_omm_cache; }
@@ -185,11 +214,19 @@ private:
 
     //! the following run on any thread and only use 'm_info' and their arguments
     [[nodiscard]] std::optional<loaded_scene_t> load_scene_impl(vierkant::scene_data_t scene_data,
-                                                                const std::string &key, const settings_t &params);
+                                                                const std::string &key, bool with_environment,
+                                                                const settings_t &params);
+    [[nodiscard]] std::optional<loaded_environment_t> load_environment_impl(const std::string &key,
+                                                                            const settings_t &params) const;
+    [[nodiscard]] std::optional<vierkant::environment_assets_t>
+    bake_environment(const std::filesystem::path &path) const;
     [[nodiscard]] std::optional<loaded_model_t> load_model_impl(const std::string &key, const settings_t &params) const;
     [[nodiscard]] vierkant::ImagePtr load_texture_impl(const std::string &key, vierkant::bcn::CompressionMode mode,
                                                        const settings_t &params) const;
     [[nodiscard]] vierkant::ImagePtr upload(const vierkant::texture_variant_t &texture) const;
+
+    //! zip-archive to save to, if enabled
+    [[nodiscard]] std::optional<std::filesystem::path> zip_archive(const settings_t &params) const;
 
     template<typename T>
     void save_bundle(T assets, const std::filesystem::path &path, const settings_t &params) const;
@@ -204,6 +241,9 @@ private:
     std::map<vierkant::MeshId, std::string> m_model_paths;
     std::map<vierkant::SceneId, std::string> m_scene_paths;
     std::map<vierkant::TextureId, std::string> m_texture_paths;
+    std::string m_environment_path;
+
+    //! host-side textures and samplers from material-bundles, kept for saving
     vierkant::material_data_t m_material_data;
     vierkant::model::mesh_omm_cache_t m_omm_cache;
 

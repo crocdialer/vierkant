@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <iosfwd>
 #include <optional>
@@ -100,6 +101,9 @@ void save_scene_data(std::ostream &os, const scene_data_t &data);
 
 //! reads scene-data from JSON. logs an error and returns nothing on failure.
 std::optional<scene_data_t> load_scene_data(std::istream &is);
+
+//! reads scene-data from a JSON-file. returns nothing if the file is missing or can not be parsed.
+std::optional<scene_data_t> load_scene_data(const std::filesystem::path &path);
 
 /**
  * @brief   create_scene_data creates one node per object below 'root'. it fills name, nodes, scene_roots

@@ -689,7 +689,7 @@ void VierkantEd::create_ui()
             {
                 // import file into scene, as a library of objects
                 add_to_recent_files(p);
-                load_model_params_t load_params = {p};
+                load_model_params_t load_params = {m_project.key(p)};
                 load_params.clear_scene = false;
                 load_params.mesh_library = true;
                 load_params.normalize_size = false;

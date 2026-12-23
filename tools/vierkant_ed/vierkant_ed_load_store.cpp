@@ -1,14 +1,10 @@
 #include "vierkant_ed.hpp"
+#include <algorithm>
 #include <crocore/filesystem.hpp>
 #include <cxxopts.hpp>
 #include <fstream>
-#include <vierkant/Visitor.hpp>
-#include <vierkant/cubemap_utils.hpp>
 
 #include "vierkant_ed_serialization.hpp"
-#include <vierkant/bundle.hpp>
-
-#include <ranges>
 
 using double_second = std::chrono::duration<double>;
 
@@ -168,119 +164,17 @@ void VierkantEd::load_texture(const std::string &path)
 
 void VierkantEd::load_environment(const std::string &path)
 {
-    auto key = m_project.key(path);
+    auto done_cb = [this, start_time = std::chrono::steady_clock::now()](
+                           std::optional<vierkant::loaded_environment_t> loaded_environment) {
+        if(!loaded_environment) { return; }
+        const auto environment = m_scene_loader->commit(*m_scene, std::move(*loaded_environment));
+        m_pbr_renderer->set_environment(environment.conv_lambert, environment.conv_ggx);
+        if(m_path_tracer) { m_path_tracer->reset_accumulator(); }
 
-    auto load_task = [this, key]() {
-        auto start_time = std::chrono::steady_clock::now();
-
-        vierkant::ImagePtr skybox, conv_lambert, conv_ggx;
-        const auto cache_path = m_project.environment_bundle(key);
-
-        // the ggx roughness-cascade takes 1024 importance-samples per texel, so a cache-hit here
-        // skips by far the most expensive part of opening a scene.
-        if(auto env_assets = load_environment_bundle(cache_path))
-        {
-            auto lock = std::lock_guard(*m_device->queue_asset(m_queue_image_loading)->mutex);
-            skybox = vierkant::upload_cubemap(m_device, env_assets->skybox, m_queue_image_loading);
-            conv_lambert = vierkant::upload_cubemap(m_device, env_assets->conv_lambert, m_queue_image_loading);
-            conv_ggx = vierkant::upload_cubemap(m_device, env_assets->conv_ggx, m_queue_image_loading);
-        }
-        else if(auto img = crocore::create_image_from_file(m_project.resolve(key).string(), 4))
-        {
-            // acquire lock for image-queue // TODO: a bit more fine-grained!?
-            auto lock = std::lock_guard(*m_device->queue_asset(m_queue_image_loading)->mutex);
-
-            bool use_float = (img->num_bytes() / (img->width() * img->height() * img->num_components())) > 1;
-
-            // command pool for background transfer
-            auto command_pool = vierkant::create_command_pool(m_device, vierkant::Device::Queue::GRAPHICS,
-                                                              VK_COMMAND_POOL_CREATE_TRANSIENT_BIT);
-
-            {
-                vierkant::ImagePtr panorama;
-                auto cmd_buf = vierkant::CommandBuffer(m_device, command_pool.get());
-                cmd_buf.begin();
-
-                vierkant::Image::Format fmt = {};
-                fmt.extent = {img->width(), img->height(), 1};
-                fmt.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-                fmt.format = use_float ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
-                fmt.initial_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                fmt.initial_cmd_buffer = cmd_buf.handle();
-                panorama = vierkant::Image::create(m_device, nullptr, fmt);
-
-                auto buf = vierkant::Buffer::create(m_device, img->data(), img->num_bytes(),
-                                                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY);
-
-                // copy and layout transition
-                panorama->copy_from(buf, cmd_buf.handle());
-                panorama->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, cmd_buf.handle());
-
-                // submit and sync
-                {
-                    cmd_buf.submit(m_queue_image_loading);
-
-                    // derive sane resolution for cube from panorama-width
-                    uint32_t res = crocore::next_pow_2(std::max(img->width(), img->height()) / 4);
-                    skybox = vierkant::cubemap_from_panorama(m_device, panorama, m_queue_image_loading, res, true,
-                                                             m_hdr_texture_format);
-                }
-            }
-
-            if(skybox)
-            {
-                conv_lambert =
-                        vierkant::create_convolution_lambert(m_device, skybox, vierkant::environment_lambert_size,
-                                                             m_hdr_texture_format, m_queue_image_loading);
-                conv_ggx = vierkant::create_convolution_ggx(m_device, skybox, skybox->width(), m_hdr_texture_format,
-                                                            m_queue_image_loading);
-
-                auto cmd_buf = vierkant::CommandBuffer(m_device, command_pool.get());
-                cmd_buf.begin();
-
-                conv_lambert->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, cmd_buf.handle());
-                conv_ggx->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, cmd_buf.handle());
-
-                // submit and sync
-                cmd_buf.submit(m_queue_image_loading, true);
-
-                // block-compress on the gpu, where the cubemaps already are: only the blocks are
-                // read back, and rendering from them makes this first run match every cached one.
-                vierkant::environment_assets_t env_assets = {};
-                env_assets.skybox = vierkant::compress_cubemap(skybox, m_queue_image_loading);
-                env_assets.conv_lambert = vierkant::compress_cubemap(conv_lambert, m_queue_image_loading);
-                env_assets.conv_ggx = vierkant::compress_cubemap(conv_ggx, m_queue_image_loading);
-
-                skybox = vierkant::upload_cubemap(m_device, env_assets.skybox, m_queue_image_loading);
-                conv_lambert = vierkant::upload_cubemap(m_device, env_assets.conv_lambert, m_queue_image_loading);
-                conv_ggx = vierkant::upload_cubemap(m_device, env_assets.conv_ggx, m_queue_image_loading);
-
-                if(m_settings.cache_mesh_bundles)
-                {
-                    background_queue().post([this, env_assets = std::move(env_assets), cache_path] {
-                        save_environment_bundle(env_assets, cache_path);
-                    });
-                }
-            }
-        }
-        else
-        {
-            spdlog::warn("could not load environment: {}", key);
-        }
-
-        main_queue().post([this, key, skybox, conv_lambert, conv_ggx, start_time]() {
-            m_scene->set_environment(skybox);
-
-            m_pbr_renderer->set_environment(conv_lambert, conv_ggx);
-
-            if(m_path_tracer) { m_path_tracer->reset_accumulator(); }
-
-            m_scene_data.environment_path = key;
-            auto dur = double_second(std::chrono::steady_clock::now() - start_time);
-            spdlog::debug("loaded '{}' -- ({:03.2f})", key, dur.count());
-        });
+        auto dur = double_second(std::chrono::steady_clock::now() - start_time);
+        spdlog::debug("loaded '{}' -- ({:03.2f})", environment.key, dur.count());
     };
-    background_queue().post(load_task);
+    on_loaded(scene_loader().load_environment(m_project.key(path)), std::move(done_cb));
 }
 
 void VierkantEd::save_settings(VierkantEd::settings_t settings, const std::filesystem::path &path) const
@@ -373,7 +267,7 @@ void VierkantEd::load_file(const std::string &path, bool clear)
         case crocore::filesystem::FileType::OTHER:
             if(std::filesystem::path(path).extension() == ".json")
             {
-                if(auto loaded_scene = load_scene_data(path))
+                if(auto loaded_scene = vierkant::load_scene_data(std::filesystem::path(path)))
                 {
                     if(clear)
                     {
@@ -389,71 +283,11 @@ void VierkantEd::load_file(const std::string &path, bool clear)
     }
 }
 
-void VierkantEd::save_scene(std::filesystem::path path)
+void VierkantEd::save_scene(const std::filesystem::path &path)
 {
     // empty path: save the current scene
-    if(path.empty()) { path = m_project.resolve(m_scene_key); }
-    spdlog::debug("save scene: {}", path.string());
-    m_scene_key = m_project.key(path);
-
-    // scene traversal
-    auto data = vierkant::create_scene_data(*m_scene->root(), m_render_camera.get());
-    data.environment_path = m_scene_data.environment_path;
-    data.environment_factor = m_scene->environment_factor;
-
-    // derived (texture-)bundle savepath under the project-root cache. no longer stored in the
-    // scene-JSON (recomputed on load from the scene-filename) -> removes a persisted path (W4).
-    auto material_path = m_project.material_bundle(path.string());
-
-    // lightsource-assets
-    data.lights = m_scene->asset_provider()->lights();
-
-    // material- and sampler-assets stored in scene-JSON (like lights).
-    data.materials = m_scene->asset_provider()->materials();
-    data.texture_samplers = m_scene_loader->material_data().texture_samplers;
-
-    // imported images, referenced by their source-path (their pixels live in the texture-cache)
-    const auto &texture_paths = m_scene_loader->texture_paths();
-    data.texture_paths = {texture_paths.begin(), texture_paths.end()};
-
-    // paths of the sub-scenes and models the nodes reference
-    const auto &scene_paths = m_scene_loader->scene_paths();
-    const auto &model_paths = m_scene_loader->model_paths();
-    for(const auto &node: data.nodes)
-    {
-        if(node.scene_id)
-        {
-            if(auto it = scene_paths.find(*node.scene_id); it != scene_paths.end())
-            {
-                data.scene_paths[*node.scene_id] = it->second;
-            }
-        }
-        if(node.mesh_state)
-        {
-            if(auto it = model_paths.find(node.mesh_state->mesh_id); it != model_paths.end())
-            {
-                data.model_paths[node.mesh_state->mesh_id] = it->second;
-            }
-        }
-    }
-
-    std::ofstream ofs(path.string());
-    try
-    {
-        vierkant::save_scene_data(ofs, data);
-    } catch(std::exception &e) { spdlog::error(e.what()); }
-
-    // applications sharing this project need the same settings to find its cached assets
-    vierkant::save_bake_settings(m_settings.bake, m_project.bake_settings());
-
-    // path-backed images are reloadable from their source via the texture-cache, so the scene-bundle
-    // keeps only textures that have no source-file (e.g. procedural ones).
-    vierkant::material_data_t texture_bundle;
-    for(const auto &[tex_id, texture]: m_scene_loader->material_data().textures)
-    {
-        if(!texture_paths.contains(tex_id)) { texture_bundle.textures[tex_id] = texture; }
-    }
-    save_material_bundle(texture_bundle, material_path);
+    if(!path.empty()) { m_scene_key = m_project.key(path); }
+    scene_loader().save_scene(*m_scene, m_scene_key, m_render_camera.get());
 }
 
 void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_data_in, bool clear_scene,
@@ -471,6 +305,10 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
             // without a stored camera, view the scene through the editor-camera
             m_render_camera = instance.active_camera ? instance.active_camera : m_editor_camera;
             m_scene_key = scene_key;
+            if(const auto &env = instance.environment)
+            {
+                m_pbr_renderer->set_environment(env->conv_lambert, env->conv_ggx);
+            }
             m_scene->asset_provider()->add_texture({m_noise_texture_id, vierkant::SamplerId::nil()}, m_noise_texture);
         }
         if(m_path_tracer) { m_path_tracer->reset_accumulator(); }
@@ -481,12 +319,7 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
 
     if(scene_data_in)
     {
-        // load background (resolve the stored env-key to an openable path)
-        if(clear_scene && !scene_data_in->environment_path.empty())
-        {
-            load_file(m_project.resolve(scene_data_in->environment_path).string(), false);
-        }
-        on_loaded(scene_loader().load_scene(*scene_data_in, scene_key), std::move(done_cb));
+        on_loaded(scene_loader().load_scene(*scene_data_in, scene_key, clear_scene), std::move(done_cb));
     }
     else
     {
@@ -502,37 +335,6 @@ void VierkantEd::build_scene(const std::optional<vierkant::scene_data_t> &scene_
         on_loaded(scene_loader().load_scene(std::move(scene_data), {}), std::move(done_cb));
     }
 }
-
-std::optional<vierkant::scene_data_t> VierkantEd::load_scene_data(const std::filesystem::path &path)
-{
-    // create and open a character archive for input
-    std::ifstream file_stream(path.string());
-
-    if(file_stream.is_open())
-    {
-        spdlog::debug("loading scene: {}", path.string());
-        return vierkant::load_scene_data(file_stream);
-    }
-    return {};
-}
-
-std::optional<std::filesystem::path> VierkantEd::zip_archive_path() const
-{
-    if(m_settings.cache_zip_archive) { return m_project.zip_archive(); }
-    return {};
-}
-
-void VierkantEd::save_material_bundle(const vierkant::material_data_t &material_data,
-                                      const std::filesystem::path &path) const
-{ vierkant::save_bundle_file(material_data, path, zip_archive_path()); }
-
-void VierkantEd::save_environment_bundle(const vierkant::environment_assets_t &assets,
-                                         const std::filesystem::path &path) const
-{ vierkant::save_bundle_file(assets, path, zip_archive_path()); }
-
-std::optional<vierkant::environment_assets_t>
-VierkantEd::load_environment_bundle(const std::filesystem::path &path) const
-{ return vierkant::load_environment_bundle_file(path, m_project.zip_archive()); }
 
 bool VierkantEd::parse_override_settings(int argc, char *argv[])
 {
@@ -625,7 +427,7 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
 
                 default:
                 {
-                    if(auto scene_data = load_scene_data(f))
+                    if(auto scene_data = vierkant::load_scene_data(std::filesystem::path(f)))
                     {
                         m_scene_data = *scene_data;
                         m_scene_key = m_project.key(f);

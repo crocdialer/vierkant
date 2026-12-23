@@ -89,9 +89,12 @@ void VierkantEd::setup()
     create_texture_image();
     create_graphics_pipeline();
 
-    // load a scene
-    auto scene_data =
-            m_scene_data.nodes.empty() && m_scene_data.environment_path.empty() ? load_scene_data() : m_scene_data;
+    // load a scene, the default one if the command-line did not provide any
+    std::optional<vierkant::scene_data_t> scene_data = m_scene_data;
+    if(m_scene_data.nodes.empty() && m_scene_data.environment_path.empty())
+    {
+        scene_data = vierkant::load_scene_data(std::filesystem::path(s_default_scene_path));
+    }
     build_scene(scene_data, true, m_scene_key);
 }
 

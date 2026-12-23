@@ -272,6 +272,113 @@ TEST(SceneLoader, commit_model_texture)
     EXPECT_FALSE(get_or_abort(missing_texture));
 }
 
+TEST(SceneLoader, environment)
+{
+    vulkan_test_context_t context;
+    test_project_t project;
+    project.add_image("sky.png");
+    project.add_scene("level.json", {.environment_path = "sky.png"});
+    project.add_scene("broken.json", {.environment_path = "missing.hdr"});
+
+    auto scene = vierkant::Scene::create();
+    crocore::ThreadPoolClassic pool(1);
+    auto loader = vierkant::SceneLoader::create(
+            {.device = context.device, .project = project.paths, .settings = {.write_cache = true}, .pool = &pool});
+
+    // on its own
+    auto environment_future = loader->load_environment("sky.png");
+    auto environment = get_or_abort(environment_future);
+    ASSERT_TRUE(environment);
+    EXPECT_FALSE(scene->environment());
+    auto committed = loader->commit(*scene, std::move(*environment));
+    EXPECT_TRUE(committed.skybox && committed.conv_lambert && committed.conv_ggx);
+    EXPECT_EQ(scene->environment(), committed.skybox);
+    EXPECT_EQ(loader->environment_path(), "sky.png");
+
+    // with a scene, from cache and without the source-file
+    while(!project.num_cached("environments")) { std::this_thread::yield(); }
+    pool.post([] {}).wait();
+    std::filesystem::remove(project.paths.resolve("sky.png"));
+    auto future = loader->load_scene("level.json");
+    auto instance = loader->commit(*scene, *get_or_abort(future), CommitMode::Replace);
+    ASSERT_TRUE(instance.environment);
+    EXPECT_NE(scene->environment(), committed.skybox);
+    EXPECT_EQ(scene->environment(), instance.environment->skybox);
+
+    // only if requested
+    future = loader->load_scene("level.json", false);
+    EXPECT_FALSE(get_or_abort(future)->environment);
+
+    // a missing one keeps the current image, and its path for saving
+    future = loader->load_scene("broken.json");
+    auto broken = loader->commit(*scene, *get_or_abort(future), CommitMode::Replace);
+    EXPECT_FALSE(broken.environment);
+    EXPECT_EQ(scene->environment(), instance.environment->skybox);
+    EXPECT_EQ(loader->environment_path(), "missing.hdr");
+}
+
+TEST(SceneLoader, save_scene)
+{
+    vulkan_test_context_t context;
+    test_project_t project;
+    project.add_model("bot");
+    project.add_image("decal.png");
+
+    vierkant::scene_data_t data;
+    data.name = "level";
+    data.environment_path = "missing.hdr";
+    data.environment_factor = 0.5f;
+    add_node(data, "bot.gltf");
+    add_node(data, "cube");
+    data.nodes.push_back({.name = "camera"});
+    data.nodes.back().components.entries.emplace_back(vierkant::camera_component_t());
+    data.active_camera = 2;
+    const vierkant::SceneId sub_scene_id;
+    data.scene_paths[sub_scene_id] = "missing.json";
+    data.nodes.push_back({.name = "sub", .scene_id = sub_scene_id});
+    data.scene_roots = {0, 1, 2, 3};
+    data.texture_paths[vierkant::TextureId::from_name("decal.png")] = "decal.png";
+
+    // a texture without image-file
+    const vierkant::TextureId procedural_id;
+    vierkant::material_t material;
+    material.texture_data[vierkant::TextureType::Color].texture_id = procedural_id;
+    data.materials[material.id] = material;
+    vierkant::material_data_t bundle;
+    bundle.textures[procedural_id] = crocore::Image_<uint8_t>::create(4, 4, 4);
+    vierkant::save_bundle_file(bundle, project.paths.material_bundle("level.json"));
+
+    auto scene = vierkant::Scene::create();
+    auto loader = vierkant::SceneLoader::create(
+            {.device = context.device, .project = project.paths, .settings = {.bake = {.opacity_micromaps = true}}});
+    loader->register_primitives(*scene->asset_provider());
+    auto future = loader->load_scene(data, "level.json");
+    auto instance = loader->commit(*scene, *get_or_abort(future), CommitMode::Replace);
+    ASSERT_TRUE(instance.active_camera);
+    ASSERT_TRUE(loader->save_scene(*scene, "copy.json", instance.active_camera.get()));
+
+    const auto saved = vierkant::load_scene_data(project.paths.resolve("copy.json"));
+    ASSERT_TRUE(saved);
+    EXPECT_EQ(saved->name, data.name);
+    EXPECT_EQ(saved->nodes.size(), data.nodes.size());
+    EXPECT_EQ(saved->active_camera, data.active_camera);
+    EXPECT_EQ(saved->model_paths, data.model_paths);
+    EXPECT_EQ(saved->scene_paths, data.scene_paths);
+    EXPECT_EQ(saved->texture_paths, data.texture_paths);
+    EXPECT_EQ(saved->environment_path, data.environment_path);
+    EXPECT_EQ(saved->environment_factor, data.environment_factor);
+    EXPECT_TRUE(saved->materials.contains(material.id));
+
+    const auto saved_bundle = vierkant::load_material_bundle_file(project.paths.material_bundle("copy.json"));
+    ASSERT_TRUE(saved_bundle);
+    EXPECT_EQ(saved_bundle->textures.size(), 1);
+    EXPECT_TRUE(saved_bundle->textures.contains(procedural_id));
+    EXPECT_EQ(vierkant::load_bake_settings(project.paths.bake_settings()), loader->settings.bake);
+
+    // not writable
+    EXPECT_FALSE(loader->save_scene(*scene, "missing_dir/copy.json"));
+}
+
 TEST(SceneLoader, destroy_while_loading)
 {
     vulkan_test_context_t context;
