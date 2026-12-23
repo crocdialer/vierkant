@@ -12,9 +12,9 @@
 #include <filesystem>
 #include <spdlog/spdlog.h>
 #include <vierkant/CameraControl.hpp>
-#include <vierkant/bundle.hpp>
 #include <vierkant/PBRDeferred.hpp>
 #include <vierkant/PBRPathTracer.hpp>
+#include <vierkant/SceneLoader.hpp>
 #include <vierkant/imgui/imgui_util.h>
 #include <vierkant/object_overlay.hpp>
 #include <vierkant/physics_context.hpp>
@@ -65,11 +65,8 @@ public:
         vierkant::PBRPathTracer::settings_t path_tracer_settings = {};
         vierkant::DisplayOutput::settings_t display_settings = {};
 
-        vierkant::mesh_buffer_params_t mesh_buffer_params = {.remap_indices = false,
-                                                             .optimize_vertex_cache = true,
-                                                             .generate_lods = false,
-                                                             .generate_meshlets = false,
-                                                             .pack_vertices = true};
+        //! bake-settings in use. those stored with a project take precedence, see load_project_settings
+        vierkant::bake_settings_t bake = {};
 
         bool draw_ui = true;
 
@@ -85,11 +82,6 @@ public:
         uint32_t helper_flags = s_default_helper_flags;
 
         bool path_tracing = false;
-
-        bool texture_compression = false;
-
-        //! bake opacity-micromaps (OMM) for alpha-masked geometry and feed them to the path-tracer
-        bool opacity_micromaps = false;
 
         bool cache_mesh_bundles = false;
 
@@ -190,16 +182,6 @@ private:
     };
     void load_model(const load_model_params_t &params);
 
-    //! result of a cached image-load: the id derived from the source-key, plus the gpu-texture
-    struct load_texture_result_t
-    {
-        vierkant::TextureId texture_id = vierkant::TextureId::nil();
-        vierkant::ImagePtr gpu_texture;
-    };
-
-    //! load an image from a project-key, via the texture-cache. bakes and caches on a miss.
-    load_texture_result_t load_texture_asset(const std::string &key, vierkant::bcn::CompressionMode mode);
-
     void load_texture(const std::string &path);
 
     void load_environment(const std::string &path);
@@ -208,54 +190,34 @@ private:
 
     static std::optional<settings_t> load_settings(const std::filesystem::path &path = "settings.json");
 
-    void save_asset_bundle(const vierkant::model::model_assets_t &mesh_assets, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::model::model_assets_t> load_asset_bundle(const std::filesystem::path &path) const;
-
-    void save_material_bundle(const vierkant::material_data_t &material_data, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::material_data_t> load_material_bundle(const std::filesystem::path &path) const;
-
-    void save_texture_bundle(const vierkant::texture_variant_t &texture, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::texture_variant_t> load_texture_bundle(const std::filesystem::path &path) const;
-
-    void save_environment_bundle(const vierkant::environment_assets_t &assets, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::environment_assets_t> load_environment_bundle(const std::filesystem::path &path) const;
-
     //! project-root helpers (P1). establish the root once from the top-scene (or --project-root).
     void establish_project_root(const std::filesystem::path &top_scene_path);
 
-    //! convert an on-disk path into a portable, root-relative asset-key (forward-slashes). paths
-    //! outside the project-root are kept absolute and a warning is logged. this is the single string
-    //! persisted in scene-data and fed to `from_name`. only apply to freshly-ingested filesystem paths.
-    std::string project_key(const std::filesystem::path &p) const;
+    //! bake-settings stored with the project take precedence over those in our settings.
+    void load_project_settings();
 
-    //! resolve an asset-key back to an openable path (relative keys join the project-root).
-    std::filesystem::path resolve(const std::string &key) const;
+    void save_scene(const std::filesystem::path &path = {});
 
-    //! derived (texture-)bundle path for a scene, under the project-root cache.
-    std::filesystem::path material_bundle_path(const std::string &scene_path) const;
+    //! load everything 'scene_data' references and add it to our scene, optionally replacing the current content
+    void build_scene(const std::optional<vierkant::scene_data_t> &scene_data, bool clear_scene,
+                     const std::string &scene_key);
 
-    //! derived cache-path for an imported image, under the project-root cache.
-    std::filesystem::path texture_bundle_path(const std::string &image_key, vierkant::bcn::CompressionMode mode) const;
+    //! the scene-loader, using our current settings
+    vierkant::SceneLoader &scene_loader();
 
-    //! derived cache-path for an environment-map's cubemaps, under the project-root cache.
-    std::filesystem::path environment_bundle_path(const std::string &image_key) const;
+    //! run a function with the result of a load, on the main-thread and once it is available
+    template<typename T, typename Fn>
+    void on_loaded(std::future<T> future, Fn &&fn)
+    {
+        m_pending_loads.push_back(
+                [future = std::make_shared<std::future<T>>(std::move(future)), fn = std::forward<Fn>(fn)]() mutable {
+                    if(future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) { return false; }
+                    fn(future->get());
+                    return true;
+                });
+    }
 
-    //! optional zip-archive path under the project-root, depending on the cache_zip_archive setting.
-    std::optional<std::filesystem::path> zip_archive_path() const;
-
-    vierkant::model::load_mesh_result_t load_mesh(const std::filesystem::path &path);
-
-    void save_scene(std::filesystem::path path = {});
-
-    static std::optional<vierkant::scene_data_t>
-    load_scene_data(const std::filesystem::path &path = s_default_scene_path);
-
-    void build_scene(const std::optional<vierkant::scene_data_t> &scene_data, bool import = false,
-                     vierkant::SceneId scene_id = {});
+    void poll_pending_loads();
 
     struct overlay_assets_t
     {
@@ -273,7 +235,7 @@ private:
 
     void toggle_ortho_camera();
 
-    std::atomic<uint32_t> m_num_loading = 0, m_num_frames = 0;
+    std::atomic<uint32_t> m_num_frames = 0;
 
     settings_t m_settings = {};
 
@@ -283,8 +245,7 @@ private:
     // device
     vierkant::DevicePtr m_device;
 
-    VkQueue m_queue_model_loading = VK_NULL_HANDLE, m_queue_image_loading = VK_NULL_HANDLE,
-            m_queue_render = VK_NULL_HANDLE;
+    VkQueue m_queue_image_loading = VK_NULL_HANDLE, m_queue_render = VK_NULL_HANDLE;
 
     //! format for HDR render-targets (deferred lighting + post-fx). has to stay renderable.
     // B10G11R11 saves 50% memory but now seeing more&more cases with strong banding-issues
@@ -294,20 +255,8 @@ private:
     //! so this is the renderable format the convolutions render into, not what ends up resident.
     VkFormat m_hdr_texture_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
-    //! edge-length of the diffuse (lambert) environment-convolution. folded into the environment
-    //! cache-key, so changing it re-bakes.
-    static constexpr uint32_t s_lambert_size = 128;
-
-    VkBufferUsageFlags m_mesh_buffer_flags = 0;
-
-    vierkant::material_t m_primitive_material;
-    const vierkant::TextureId m_primitive_texture_id = vierkant::TextureId::from_name("primitive_texture");
     const vierkant::TextureId m_noise_texture_id = vierkant::TextureId::from_name("noise_texture");
-    vierkant::ImagePtr m_primitive_texture, m_environment_texture, m_noise_texture;
-
-    //! host-side texture/sampler store kept for bundle-serialization;
-    //! materials + the GPU-side runtime store are owned by the AssetProvider (m_asset_provider)
-    vierkant::material_data_t m_material_data;
+    vierkant::ImagePtr m_environment_texture, m_noise_texture;
 
     // window handle
     vierkant::WindowPtr m_window;
@@ -376,20 +325,18 @@ private:
 
     vierkant::scene_data_t m_scene_data;
 
-    //! scene-level CPU opacity-micromap cache; accumulated across loaded meshes and
-    //! handed (non-owning) to the path-tracer via settings.omm_cache
-    vierkant::model::mesh_omm_cache_t m_scene_omm_cache;
-
     //! project-root all scene-data asset-paths are stored relative to and resolved against (P1).
     //! established once per session from the top-scene dir, CWD, or an explicit --project-root.
-    std::filesystem::path m_project_root = std::filesystem::current_path();
+    vierkant::project_paths_t m_project;
     bool m_project_root_explicit = false;
 
-    // track of scene/model/image-paths (stored as root-relative asset-keys, see project_key/resolve)
-    std::map<vierkant::MeshId, std::filesystem::path> m_model_paths;
-    std::map<vierkant::SceneId, std::filesystem::path> m_scene_paths;
-    std::map<vierkant::TextureId, std::filesystem::path> m_texture_paths;
-    vierkant::SceneId m_scene_id;
+    //! asset-key of the current scene
+    std::string m_scene_key = s_default_scene_path;
+
+    vierkant::SceneLoaderPtr m_scene_loader;
+
+    //! loads in progress, see on_loaded. each returns true when it is done
+    std::vector<std::function<bool()>> m_pending_loads;
 };
 
 #include <serialization/components.hpp>
@@ -410,9 +357,9 @@ void serialize(Archive &ar, VierkantEd::settings_t &settings)
        cereal::make_nvp("ui_font_scale", settings.ui_font_scale),
        cereal::make_optional_nvp("helper_flags", settings.helper_flags, VierkantEd::s_default_helper_flags),
        cereal::make_nvp("path_tracing", settings.path_tracing),
-       cereal::make_nvp("texture_compression", settings.texture_compression),
-       cereal::make_optional_nvp("opacity_micromaps", settings.opacity_micromaps),
-       cereal::make_nvp("mesh_buffer_params", settings.mesh_buffer_params),
+       cereal::make_nvp("texture_compression", settings.bake.compress_textures),
+       cereal::make_optional_nvp("opacity_micromaps", settings.bake.opacity_micromaps),
+       cereal::make_nvp("mesh_buffer_params", settings.bake.mesh_buffer_params),
        cereal::make_nvp("cache_mesh_bundles", settings.cache_mesh_bundles),
        cereal::make_nvp("cache_zip_archive", settings.cache_zip_archive),
        cereal::make_nvp("enable_raytracing_pipeline_features", settings.enable_raytracing_pipeline_features),

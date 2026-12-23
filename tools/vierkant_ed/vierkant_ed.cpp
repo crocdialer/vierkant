@@ -89,16 +89,22 @@ void VierkantEd::setup()
     create_texture_image();
     create_graphics_pipeline();
 
-    // load a scene (keep a CLI-provided top-scene key; default only when none was staged)
-    if(!m_scene_paths.contains(m_scene_id)) { m_scene_paths[m_scene_id] = s_default_scene_path; }
-    auto scene_data =
-            m_scene_data.nodes.empty() && m_scene_data.environment_path.empty() ? load_scene_data() : m_scene_data;
-    build_scene(scene_data, true, m_scene_id);
+    // load a scene, the default one if the command-line did not provide any
+    std::optional<vierkant::scene_data_t> scene_data = m_scene_data;
+    if(m_scene_data.nodes.empty() && m_scene_data.environment_path.empty())
+    {
+        scene_data = vierkant::load_scene_data(std::filesystem::path(s_default_scene_path));
+    }
+    build_scene(scene_data, true, m_scene_key);
 }
 
 void VierkantEd::teardown()
 {
     spdlog::debug("joining background tasks ...");
+
+    // before the background-queue, running loads wait for tasks in there
+    m_pending_loads.clear();
+    m_scene_loader.reset();
     background_queue().join_all();
     main_queue().poll();
 
@@ -241,13 +247,27 @@ void VierkantEd::create_context_and_window()
     // set some separate queues for background stuff
     uint32_t i = 1;
     auto num_queues = m_device->queues(vierkant::Device::Queue::GRAPHICS).size();
-    m_queue_model_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
+    auto *queue_model_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
     m_queue_image_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
     m_queue_render = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
 
     // buffer-flags for mesh-buffers
-    m_mesh_buffer_flags = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    VkBufferUsageFlags mesh_buffer_flags =
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+
+    if(m_settings.enable_raytracing_pipeline_features)
+    {
+        mesh_buffer_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    }
+
+    vierkant::SceneLoader::create_info_t loader_info = {};
+    loader_info.device = m_device;
+    loader_info.model_queue = queue_model_loading;
+    loader_info.image_queue = m_queue_image_loading;
+    loader_info.mesh_buffer_flags = mesh_buffer_flags;
+    loader_info.project = m_project;
+    loader_info.pool = &background_queue();
+    m_scene_loader = vierkant::SceneLoader::create(loader_info);
 }
 
 void VierkantEd::create_graphics_pipeline()
@@ -295,8 +315,9 @@ void VierkantEd::create_graphics_pipeline()
 
     if(!pbr_render_info.conv_lambert)
     {
-        pbr_render_info.conv_lambert = vierkant::create_convolution_lambert(
-                m_device, fallback_env, s_lambert_size, m_hdr_texture_format, m_queue_image_loading);
+        pbr_render_info.conv_lambert =
+                vierkant::create_convolution_lambert(m_device, fallback_env, vierkant::environment_lambert_size,
+                                                     m_hdr_texture_format, m_queue_image_loading);
     }
     if(!pbr_render_info.conv_ggx)
     {
@@ -321,7 +342,7 @@ void VierkantEd::create_graphics_pipeline()
         m_path_tracer = vierkant::PBRPathTracer::create(m_device, path_tracer_info);
 
         // hand the scene-level OMM cache (non-owning) to the path-tracer/RayBuilder
-        m_path_tracer->settings.omm_cache = &m_scene_omm_cache;
+        m_path_tracer->settings.omm_cache = &m_scene_loader->omm_cache();
     }
 
     if(use_raytracer && m_path_tracer) { m_scene_renderer = m_path_tracer; }
@@ -341,14 +362,6 @@ void VierkantEd::create_graphics_pipeline()
                                                         m_pipeline_cache);
     }
 
-    // buffer-flags for mesh-buffers
-    m_mesh_buffer_flags = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-
-    if(m_settings.enable_raytracing_pipeline_features)
-    {
-        m_mesh_buffer_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    }
-
     // physics debug-drawing
     vierkant::PhysicsDebugRenderer::create_info_t physics_debug_info = {};
     physics_debug_info.device = m_device;
@@ -360,48 +373,10 @@ void VierkantEd::create_graphics_pipeline()
 
 void VierkantEd::create_texture_image()
 {
-    //    // try to fetch cool image
-    //    auto http_response = netzer::http::get(g_texture_url);
-
-    crocore::ImagePtr img;
-    vierkant::Image::Format fmt;
-
-    //    // create from downloaded data
-    //    if(!http_response.data.empty()) { img = crocore::create_image_from_data(http_response.data, 4); }
-    //    else
-    {
-        // create 4x4 black/white checkerboard image
-        uint32_t v[] = {0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF,
-                        0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF};
-
-        img = crocore::Image_<uint8_t>::create(reinterpret_cast<uint8_t *>(v), 4, 4, 4);
-        fmt.sampler_state.mag_filter = VK_FILTER_NEAREST;
-        fmt.format = VK_FORMAT_R8G8B8A8_UNORM;
-    }
-    fmt.extent = {img->width(), img->height(), 1};
-    fmt.use_mipmap = true;
-    m_primitive_texture = vierkant::Image::create(m_device, img->data(), fmt);
     m_environment_texture =
             vierkant::cubemap_neutral_environment(m_device, 256, m_device->queue(), true, m_hdr_texture_format);
     m_scene->set_environment(m_environment_texture);
-    m_scene->asset_provider()->add_texture({m_primitive_texture_id, vierkant::SamplerId::nil()}, m_primitive_texture);
-
-    m_primitive_material.name = "primitive_material";
-    m_primitive_material.id = vierkant::MaterialId::from_name(m_primitive_material.name);
-    m_primitive_material.texture_data[vierkant::TextureType::Color].texture_id = m_primitive_texture_id;
-
-    // primitive-meshes are created lazily by the asset-provider, using our device + canonical buffer-params
-    m_scene->asset_provider()->set_mesh_factory([this](const vierkant::GeometryConstPtr &geom) {
-        vierkant::Mesh::create_info_t mesh_create_info = {};
-        mesh_create_info.mesh_buffer_params = m_settings.mesh_buffer_params;
-        mesh_create_info.buffer_usage_flags = m_mesh_buffer_flags;
-        return vierkant::Mesh::create_from_geometry(m_device, geom, mesh_create_info);
-    });
-
-    for(const auto &prim_name: vierkant::AssetProvider::primitive_names() | std::views::values)
-    {
-        m_model_paths[vierkant::MeshId::from_name(prim_name)] = prim_name;
-    }
+    scene_loader().register_primitives(*m_scene->asset_provider());
 
     // test noise-gen
     auto noisegen = vierkant::NoiseGenerator::create(m_device, {.size = {1024, 1024, 1}, .use_mipmap = true});
@@ -505,6 +480,8 @@ void VierkantEd::update_player_input(double time_delta)
 
 void VierkantEd::update(double time_delta)
 {
+    poll_pending_loads();
+
     // camera-controls run before the scene-update: the player-controller's input is turned into
     // forces there, applying it afterwards would be one frame late
     m_camera_control.current->update(time_delta);

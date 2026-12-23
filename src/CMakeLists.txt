@@ -30,6 +30,18 @@ add_library(${LIB_NAME} ${LIB_TYPE} ${FOLDER_SOURCES} ${FOLDER_HEADERS} ${VENDOR
 add_dependencies(${LIB_NAME} slang_shaders)
 target_link_libraries(${LIB_NAME} ${LIBS})
 
+# PUBLIC: linking the target is enough for an app. SYSTEM: no warnings from 3rd party headers
+target_compile_features(${LIB_NAME} PUBLIC cxx_std_20)
+target_include_directories(${LIB_NAME} PUBLIC
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_BINARY_DIR}/include
+        ${crocore_INCLUDE_DIRS})
+target_include_directories(${LIB_NAME} SYSTEM PUBLIC
+        ${PROJECT_SOURCE_DIR}/include/vierkant/bundled
+        ${PROJECT_SOURCE_DIR}/extern/imgui
+        ${PROJECT_SOURCE_DIR}/extern/volk
+        ${Vulkan_INCLUDE_DIRS})
+
 # PUBLIC: the lib, the tools, the tests and the app must all see the same component list
 if (VIERKANT_EXTRA_COMPONENTS_HEADER)
     target_compile_definitions(${LIB_NAME} PUBLIC

@@ -1,4 +1,5 @@
 #include <deque>
+#include <fstream>
 #include <map>
 
 #include <spdlog/spdlog.h>
@@ -30,6 +31,14 @@ std::optional<scene_data_t> load_scene_data(std::istream &is)
         spdlog::error("could not parse scene-data: {}", e.what());
         return {};
     }
+}
+
+std::optional<scene_data_t> load_scene_data(const std::filesystem::path &path)
+{
+    std::ifstream file_stream(path);
+    if(!file_stream) { return {}; }
+    spdlog::debug("loading scene: {}", path.string());
+    return load_scene_data(file_stream);
 }
 
 scene_data_t create_scene_data(vierkant::Object3D &root, const vierkant::Object3D *active_camera)

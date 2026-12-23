@@ -40,6 +40,17 @@ enum class primitive_type
 //! factory-callback used to create gpu-meshes from geometry, provided by an application
 using mesh_factory_fn = std::function<vierkant::MeshPtr(const vierkant::GeometryConstPtr &)>;
 
+//! material and texture used by all built-in primitives, see AssetProvider::primitive_mesh
+struct primitive_assets_t
+{
+    material_t material;
+    texture_key_t texture_key;
+    ImagePtr texture;
+};
+
+//! create the default material for built-in primitives, along with its checkerboard-texture.
+primitive_assets_t create_primitive_assets(const DevicePtr &device);
+
 /**
  * @brief   AssetProvider owns the runtime (GPU) assets consumed during rendering:
  *          materials, textures (keyed by {texture_id, sampler_id}), samplers and meshes.
@@ -82,7 +93,7 @@ public:
     /**
      * @brief   'primitive_mesh' returns a built-in primitive-mesh, lazily created via the mesh-factory
      *          and cached (thread-safe). created meshes carry a deterministic, name-based mesh-id
-     *          (see 'primitive_names') and reference a default 'primitive_material'.
+     *          (see 'primitive_names') and reference the material from 'create_primitive_assets'.
      *
      * @param   type    a provided primitive-type
      * @return  a mesh or nullptr, if no mesh-factory was provided

@@ -68,9 +68,16 @@ else ()
 endif ()
 
 option(BUILD_SHARED_LIBS "Build Shared Libraries" OFF)
-option(BUILD_TESTS "Build Tests" ON)
-option(BUILD_VIERKANT_EXAMPLES "Build Examples" ON)
-option(BUILD_VIERKANT_TOOLS "Build Tools (vierkant_ed, cache_4km, pbr_thumbnailer)" ON)
+
+# tests, examples and tools are off by default when embedded in another project
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(VIERKANT_TOP_LEVEL ON)
+else ()
+    set(VIERKANT_TOP_LEVEL OFF)
+endif ()
+option(VIERKANT_BUILD_TESTS "Build Tests" ${VIERKANT_TOP_LEVEL})
+option(BUILD_VIERKANT_EXAMPLES "Build Examples" ${VIERKANT_TOP_LEVEL})
+option(BUILD_VIERKANT_TOOLS "Build Tools (vierkant_ed, cache_4km, pbr_thumbnailer)" ${VIERKANT_TOP_LEVEL})
 option(BUILD_SPIRV_DEBUG_SYMBOLS "Build SPIRV debug symbols" OFF)
 
 # app components, saved with the vierkant ones. see include/vierkant/serializable_components.hpp
@@ -180,7 +187,8 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 add_subdirectory(extern/SPIRV-Reflect EXCLUDE_FROM_ALL)
 set(LIBS ${LIBS} spirv-reflect-static)
 
-#crocore
+#crocore, its BUILD_TESTS also provides gtest for our tests
+set(BUILD_TESTS ${VIERKANT_BUILD_TESTS})
 add_subdirectory("extern/crocore")
 include_directories(${crocore_INCLUDE_DIRS})
 set(INCLUDE_DIRS ${INCLUDE_DIRS} ${crocore_INCLUDE_DIRS})
@@ -240,10 +248,10 @@ if (BUILD_VIERKANT_EXAMPLES)
     add_subdirectory(samples)
 endif (BUILD_VIERKANT_EXAMPLES)
 
-if (BUILD_TESTS)
+if (VIERKANT_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
-endif (BUILD_TESTS)
+endif (VIERKANT_BUILD_TESTS)
 
 #tools: editor + command-line utilities
 if (BUILD_VIERKANT_TOOLS)
