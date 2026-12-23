@@ -666,6 +666,265 @@ TEST(PhysicsContext, fixed_timestep_is_framerate_independent)
     EXPECT_NEAR(drop_box(fixed_timestep, 64), drop_box(4.0 * fixed_timestep, 16), 1.e-4f);
 }
 
+TEST(PhysicsContext, fixed_update_is_framerate_independent)
+{
+    // velocity after one second of constant force
+    auto simulate = [](uint32_t fps, bool apply_force) -> float {
+        std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+        auto scene = vierkant::PhysicsScene::create(object_store);
+        scene->physics_context().set_gravity({});
+
+        auto obj = object_store->create_object();
+        vierkant::physics_component_t cmp = {};
+        cmp.shape = collision::sphere_t{.radius = .5f};
+        cmp.mass = 1.f;
+        cmp.linear_damping = 0.f;
+        obj->add_component(cmp);
+        scene->add_object(obj);
+        scene->update(0.0);
+
+        double time = 0.0;
+        scene->fixed_update_fn = [&](double step) {
+            time += step;
+            if(apply_force) { scene->physics_context().body_interface().add_force(obj->id(), {20.f, 0.f, 0.f}); }
+        };
+        // half a frame extra, keeps the number of steps clear of rounding
+        scene->update(.5 / 240.0);
+        for(uint32_t i = 0; i < fps; ++i) { scene->update(1.0 / fps); }
+        EXPECT_NEAR(time, 1.0, 1.e-6);
+        return scene->physics_context().body_interface().velocity(obj->id()).x;
+    };
+    EXPECT_EQ(simulate(60, false), 0.f);
+    for(uint32_t fps: {30, 60, 120, 240}) { EXPECT_NEAR(simulate(fps, true), 20.f, 1.e-3f); }
+}
+
+TEST(PhysicsContext, fixed_update_adds_and_removes_objects)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+    create_ground(object_store, scene, {5.f, .5f, 5.f});
+    auto character = create_character(object_store, scene, {0.f, 1.f, 0.f});
+    scene->update(1.0 / 60.0);
+    const uint32_t character_id = character->id();
+
+    // nothing else keeps the character alive
+    std::weak_ptr<vierkant::Object3D> weak_character = character;
+    character.reset();
+
+    vierkant::Object3DPtr spawned;
+    uint32_t num_calls = 0;
+    scene->fixed_update_fn = [&](double) {
+        if(!num_calls++)
+        {
+            scene->remove_object(weak_character.lock());
+            return;
+        }
+        if(spawned) { return; }
+        spawned = object_store->create_object();
+        vierkant::physics_component_t cmp = {};
+        cmp.shape = collision::sphere_t{.radius = .5f};
+        cmp.mass = 1.f;
+        spawned->add_component(cmp);
+        scene->add_object(spawned);
+    };
+    // two steps in one update
+    scene->update(2.0 / 60.0 + 1.e-4);
+    EXPECT_EQ(num_calls, 2);
+    EXPECT_TRUE(weak_character.expired());
+    EXPECT_FALSE(scene->physics_context().contains(character_id));
+
+    scene->update(1.0 / 60.0);
+    EXPECT_TRUE(scene->physics_context().contains(spawned->id()));
+
+    // no steps while paused
+    num_calls = 0;
+    scene->simulation_playback = false;
+    scene->update(1.0);
+    EXPECT_EQ(num_calls, 0);
+}
+
+TEST(PhysicsContext, contacts_on_calling_thread)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+    create_ground(object_store, scene, {50.f, .5f, 50.f});
+
+    std::map<uint32_t, int> num_begin;
+    vierkant::PhysicsContext::callbacks_t callbacks;
+    const auto main_thread = std::this_thread::get_id();
+    callbacks.contact_begin = [&](uint32_t object_id, uint32_t) {
+        EXPECT_EQ(std::this_thread::get_id(), main_thread);
+        num_begin[object_id]++;
+
+        // changes the physics-state, from within a callback
+        scene->physics_context().set_callbacks(object_id, {});
+        scene->remove_object(scene->object_by_id(object_id)->shared_from_this());
+    };
+
+    constexpr uint32_t num_objects = 100;
+    for(uint32_t i = 0; i < num_objects; ++i)
+    {
+        auto obj = object_store->create_object();
+        obj->set_transform({.translation = {2.f * (i % 10) - 10.f, 1.f, 2.f * (i / 10) - 10.f}});
+        vierkant::physics_component_t cmp = {};
+        cmp.shape = collision::sphere_t{.radius = .5f};
+        cmp.mass = 1.f;
+        obj->add_component(cmp);
+        scene->add_object(obj);
+        scene->physics_context().set_callbacks(obj->id(), callbacks);
+    }
+    for(uint32_t i = 0; i < 60; ++i) { scene->update(1.0 / 60.0); }
+
+    EXPECT_EQ(num_begin.size(), num_objects);
+    for(const auto &[object_id, count]: num_begin)
+    {
+        EXPECT_EQ(count, 1);
+        EXPECT_FALSE(scene->physics_context().contains(object_id));
+    }
+}
+
+TEST(PhysicsContext, contact_end_of_removed_object)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+
+    // two boxes in one body, below and next to a sphere
+    auto trigger = object_store->create_object();
+    vierkant::physics_component_t cmp = {};
+    cmp.sensor = true;
+    auto geometry = Geometry::Box();
+    vierkant::mesh_asset_t mesh_asset = {};
+    std::vector<Mesh::entry_create_info_t> entries(2);
+    for(auto &entry: entries) { entry.geometry = geometry; }
+    entries[0].transform.translation = {0.f, -.95f, 0.f};
+    entries[1].transform.translation = {-.95f, 0.f, 0.f};
+    mesh_asset.bundle = vierkant::create_mesh_buffers(entries, {});
+    scene->physics_context().mesh_provider = [&mesh_asset](const vierkant::MeshId &) { return &mesh_asset; };
+    cmp.shape = scene->physics_context().create_convex_collision_shape({.mesh_id = {}});
+    trigger->add_component(cmp);
+    scene->add_object(trigger);
+
+    auto obj = object_store->create_object();
+    cmp = {};
+    cmp.shape = collision::sphere_t{.radius = .5f};
+    cmp.mass = 1.f;
+    obj->add_component(cmp);
+    scene->add_object(obj);
+    const uint32_t object_id = obj->id();
+
+    std::vector<uint32_t> begin, end;
+    vierkant::PhysicsContext::callbacks_t callbacks;
+    callbacks.contact_begin = [&](uint32_t, uint32_t other) { begin.push_back(other); };
+    callbacks.contact_end = [&](uint32_t, uint32_t other) { end.push_back(other); };
+    scene->physics_context().set_callbacks(trigger->id(), callbacks);
+
+    // one event per pair of bodies, not per sub-shape
+    scene->update(1.0 / 60.0);
+    EXPECT_EQ(begin, std::vector<uint32_t>{object_id});
+    EXPECT_TRUE(end.empty());
+
+    scene->remove_object(obj);
+    for(uint32_t i = 0; i < 2; ++i) { scene->update(1.0 / 60.0); }
+    EXPECT_EQ(begin.size(), 1);
+    EXPECT_EQ(end, std::vector<uint32_t>{object_id});
+}
+
+TEST(PhysicsContext, clear_scene_from_contact)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+    create_ground(object_store, scene, {50.f, .5f, 50.f});
+
+    uint32_t num_calls = 0;
+    vierkant::PhysicsContext::callbacks_t callbacks;
+    callbacks.contact_begin = [&](uint32_t, uint32_t) {
+        num_calls++;
+        scene->clear();
+    };
+    for(uint32_t i = 0; i < 4; ++i)
+    {
+        auto obj = object_store->create_object();
+        obj->set_transform({.translation = {2.f * i, .45f, 0.f}});
+        vierkant::physics_component_t cmp = {};
+        cmp.shape = collision::sphere_t{.radius = .5f};
+        cmp.mass = 1.f;
+        obj->add_component(cmp);
+        scene->add_object(obj);
+        scene->physics_context().set_callbacks(obj->id(), callbacks);
+    }
+    for(uint32_t i = 0; i < 3; ++i) { scene->update(1.0 / 60.0); }
+
+    // all contacts begin in the same step, the first one drops the others
+    EXPECT_EQ(num_calls, 1);
+}
+
+TEST(PhysicsContext, queries)
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    auto scene = vierkant::PhysicsScene::create(object_store);
+    const auto &context = scene->physics_context();
+
+    auto add_box = [&](const glm::vec3 &position, bool sensor) {
+        auto obj = object_store->create_object();
+        obj->set_transform({.translation = position});
+        vierkant::physics_component_t cmp = {};
+        cmp.shape = collision::box_t{.half_extents = glm::vec3(.5f)};
+        cmp.sensor = sensor;
+        obj->add_component(cmp);
+        scene->add_object(obj);
+        return obj->id();
+    };
+    const uint32_t sensor_id = add_box({0.f, 0.f, -2.f}, true);
+    const uint32_t near_id = add_box({0.f, 0.f, -5.f}, false);
+    const uint32_t far_id = add_box({0.f, 0.f, -10.f}, false);
+    scene->update(0.0);
+
+    constexpr float eps = 1.e-3f;
+    const vierkant::Ray ray({0.2f, 0.1f, 0.f}, {0.f, 0.f, -1.f});
+
+    auto hit = context.cast_ray(ray, 100.f);
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->object_id, near_id);
+    EXPECT_NEAR(hit->distance, 4.5f, eps);
+    EXPECT_NEAR(glm::distance(hit->position, {0.2f, 0.1f, -4.5f}), 0.f, eps);
+    EXPECT_NEAR(glm::distance(hit->normal, {0.f, 0.f, 1.f}), 0.f, eps);
+
+    // out of reach, ignored objects, sensors
+    EXPECT_FALSE(context.cast_ray(ray, 4.4f));
+    EXPECT_EQ(context.cast_ray(ray, 100.f, {.ignore = {near_id}})->object_id, far_id);
+    EXPECT_FALSE(context.cast_ray(ray, 100.f, {.ignore = {near_id, far_id}}));
+    EXPECT_EQ(context.cast_ray(ray, 100.f, {.sensors = true})->object_id, sensor_id);
+
+    // starts inside
+    EXPECT_EQ(context.cast_ray({{0.f, 0.f, -5.f}, {0.f, 0.f, -1.f}}, 100.f)->distance, 0.f);
+
+    // passes the boxes, but not with a radius
+    const vierkant::Ray ray_above({0.f, .7f, 0.f}, {0.f, 0.f, -1.f});
+    EXPECT_FALSE(context.cast_ray(ray_above, 100.f));
+    EXPECT_FALSE(context.cast_sphere(ray_above, .15f, 100.f));
+    hit = context.cast_sphere(ray_above, .25f, 100.f);
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->object_id, near_id);
+
+    // face-on, the center stops one radius away from the surface
+    hit = context.cast_sphere(ray, .25f, 100.f);
+    ASSERT_TRUE(hit);
+    EXPECT_EQ(hit->object_id, near_id);
+    EXPECT_NEAR(hit->distance, 4.25f, eps);
+    EXPECT_NEAR(glm::distance(hit->position, {0.2f, 0.1f, -4.5f}), 0.f, eps);
+    EXPECT_NEAR(glm::distance(hit->normal, {0.f, 0.f, 1.f}), 0.f, eps);
+    EXPECT_EQ(context.cast_sphere(ray, .25f, 100.f, {.ignore = {near_id}})->object_id, far_id);
+
+    auto overlap = [&](const vierkant::Sphere &sphere, const vierkant::physics_query_t &query = {}) {
+        auto ids = context.overlap_sphere(sphere, query);
+        return std::set<uint32_t>(ids.begin(), ids.end());
+    };
+    EXPECT_TRUE(overlap({{0.f, 0.f, -7.5f}, 1.9f}).empty());
+    EXPECT_EQ(overlap({{0.f, 0.f, -7.5f}, 2.1f}), (std::set{near_id, far_id}));
+    EXPECT_EQ(overlap({{0.f, 0.f, -7.5f}, 2.1f}, {.ignore = {far_id}}), std::set{near_id});
+    EXPECT_EQ(overlap({{0.f, 0.f, -5.f}, 3.f}, {.sensors = true}), (std::set{sensor_id, near_id}));
+}
+
 TEST(PhysicsContext, constraint_by_object_id)
 {
     // a box hangs from a static anchor, linked by object-id. returns the box's height after one second

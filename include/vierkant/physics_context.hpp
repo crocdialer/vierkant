@@ -387,9 +387,34 @@ struct constraint_component_t
     std::vector<body_constraint_t> body_constraints;
 };
 
+//! options for collision-queries
+struct physics_query_t
+{
+    //! object-ids to skip, e.g. the character that casts the ray
+    std::vector<uint32_t> ignore = {};
+
+    //! also report sensors
+    bool sensors = false;
+};
+
+//! closest hit of a ray- or sphere-cast
+struct physics_hit_t
+{
+    uint32_t object_id = 0;
+
+    //! world-space point and normal on the surface that was hit
+    glm::vec3 position = {};
+    glm::vec3 normal = {};
+
+    //! distance along the ray. 0 if the cast started inside
+    float distance = 0.f;
+};
+
 class PhysicsContext
 {
 public:
+    //! first argument is the object the callbacks are set for, second is the other one, which might be removed already.
+    //! contacts also end when a body falls asleep, and begin again when it wakes up
     struct callbacks_t
     {
         using contact_cb_t = std::function<void(uint32_t, uint32_t)>;
@@ -463,6 +488,23 @@ public:
 
     void set_callbacks(uint32_t objectId, const callbacks_t &callbacks);
 
+    //! run callbacks for all contacts since the last call, on the calling thread. callbacks may add and remove objects.
+    //! PhysicsScene does this at the end of an update
+    void dispatch_contacts();
+
+    //! queries see bodies as of the last update. thread-safe among each other, but not during an update.
+    //! back-faces of triangle-meshes are ignored by casts
+    [[nodiscard]] std::optional<physics_hit_t> cast_ray(const vierkant::Ray &ray, float max_distance,
+                                                        const physics_query_t &query = {}) const;
+
+    //! 'ray' is the path of the sphere's center
+    [[nodiscard]] std::optional<physics_hit_t> cast_sphere(const vierkant::Ray &ray, float radius, float max_distance,
+                                                           const physics_query_t &query = {}) const;
+
+    //! object-ids of all bodies touching a sphere, in no particular order
+    [[nodiscard]] std::vector<uint32_t> overlap_sphere(const vierkant::Sphere &sphere,
+                                                       const physics_query_t &query = {}) const;
+
     void set_threadpool(crocore::ThreadPool &pool);
 
     BodyInterface &body_interface();
@@ -534,6 +576,10 @@ public:
 
     //! fixed simulation-step. the solver is not timestep-invariant, a stable step keeps stacks settled
     double fixed_timestep = 1.0 / 60.0;
+
+    //! optional function, called before each fixed step with the step's duration (s). the place to apply forces.
+    //! may add and remove objects, new ones get their body with the next update
+    std::function<void(double)> fixed_update_fn;
 
     //! upper bound for a frame's delta. discards stalls (loading, shader-compilation) instead of simulating them
     double max_frame_time = 0.25;
