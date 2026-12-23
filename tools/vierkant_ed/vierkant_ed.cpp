@@ -89,16 +89,19 @@ void VierkantEd::setup()
     create_texture_image();
     create_graphics_pipeline();
 
-    // load a scene (keep a CLI-provided top-scene key; default only when none was staged)
-    if(!m_scene_paths.contains(m_scene_id)) { m_scene_paths[m_scene_id] = s_default_scene_path; }
+    // load a scene
     auto scene_data =
             m_scene_data.nodes.empty() && m_scene_data.environment_path.empty() ? load_scene_data() : m_scene_data;
-    build_scene(scene_data, true, m_scene_id);
+    build_scene(scene_data, true, m_scene_key);
 }
 
 void VierkantEd::teardown()
 {
     spdlog::debug("joining background tasks ...");
+
+    // before the background-queue, running loads wait for tasks in there
+    m_pending_loads.clear();
+    m_scene_loader.reset();
     background_queue().join_all();
     main_queue().poll();
 
@@ -241,13 +244,27 @@ void VierkantEd::create_context_and_window()
     // set some separate queues for background stuff
     uint32_t i = 1;
     auto num_queues = m_device->queues(vierkant::Device::Queue::GRAPHICS).size();
-    m_queue_model_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
+    auto *queue_model_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
     m_queue_image_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
     m_queue_render = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
 
     // buffer-flags for mesh-buffers
-    m_mesh_buffer_flags = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    VkBufferUsageFlags mesh_buffer_flags =
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+
+    if(m_settings.enable_raytracing_pipeline_features)
+    {
+        mesh_buffer_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    }
+
+    vierkant::SceneLoader::create_info_t loader_info = {};
+    loader_info.device = m_device;
+    loader_info.model_queue = queue_model_loading;
+    loader_info.image_queue = m_queue_image_loading;
+    loader_info.mesh_buffer_flags = mesh_buffer_flags;
+    loader_info.project = m_project;
+    loader_info.pool = &background_queue();
+    m_scene_loader = vierkant::SceneLoader::create(loader_info);
 }
 
 void VierkantEd::create_graphics_pipeline()
@@ -322,7 +339,7 @@ void VierkantEd::create_graphics_pipeline()
         m_path_tracer = vierkant::PBRPathTracer::create(m_device, path_tracer_info);
 
         // hand the scene-level OMM cache (non-owning) to the path-tracer/RayBuilder
-        m_path_tracer->settings.omm_cache = &m_scene_omm_cache;
+        m_path_tracer->settings.omm_cache = &m_scene_loader->omm_cache();
     }
 
     if(use_raytracer && m_path_tracer) { m_scene_renderer = m_path_tracer; }
@@ -342,14 +359,6 @@ void VierkantEd::create_graphics_pipeline()
                                                         m_pipeline_cache);
     }
 
-    // buffer-flags for mesh-buffers
-    m_mesh_buffer_flags = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-
-    if(m_settings.enable_raytracing_pipeline_features)
-    {
-        m_mesh_buffer_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    }
-
     // physics debug-drawing
     vierkant::PhysicsDebugRenderer::create_info_t physics_debug_info = {};
     physics_debug_info.device = m_device;
@@ -361,24 +370,10 @@ void VierkantEd::create_graphics_pipeline()
 
 void VierkantEd::create_texture_image()
 {
-    m_primitive_assets = vierkant::create_primitive_assets(m_device);
     m_environment_texture =
             vierkant::cubemap_neutral_environment(m_device, 256, m_device->queue(), true, m_hdr_texture_format);
     m_scene->set_environment(m_environment_texture);
-    m_scene->asset_provider()->add_texture(m_primitive_assets.texture_key, m_primitive_assets.texture);
-
-    // primitive-meshes are created lazily by the asset-provider, using our device + canonical buffer-params
-    m_scene->asset_provider()->set_mesh_factory([this](const vierkant::GeometryConstPtr &geom) {
-        vierkant::Mesh::create_info_t mesh_create_info = {};
-        mesh_create_info.mesh_buffer_params = m_settings.bake.mesh_buffer_params;
-        mesh_create_info.buffer_usage_flags = m_mesh_buffer_flags;
-        return vierkant::Mesh::create_from_geometry(m_device, geom, mesh_create_info);
-    });
-
-    for(const auto &prim_name: vierkant::AssetProvider::primitive_names() | std::views::values)
-    {
-        m_model_paths[vierkant::MeshId::from_name(prim_name)] = prim_name;
-    }
+    scene_loader().register_primitives(*m_scene->asset_provider());
 
     // test noise-gen
     auto noisegen = vierkant::NoiseGenerator::create(m_device, {.size = {1024, 1024, 1}, .use_mipmap = true});
@@ -482,6 +477,8 @@ void VierkantEd::update_player_input(double time_delta)
 
 void VierkantEd::update(double time_delta)
 {
+    poll_pending_loads();
+
     // camera-controls run before the scene-update: the player-controller's input is turned into
     // forces there, applying it afterwards would be one frame late
     m_camera_control.current->update(time_delta);

@@ -14,11 +14,11 @@
 #include <vierkant/CameraControl.hpp>
 #include <vierkant/PBRDeferred.hpp>
 #include <vierkant/PBRPathTracer.hpp>
+#include <vierkant/SceneLoader.hpp>
 #include <vierkant/imgui/imgui_util.h>
 #include <vierkant/object_overlay.hpp>
 #include <vierkant/physics_context.hpp>
 #include <vierkant/physics_debug_draw.hpp>
-#include <vierkant/project.hpp>
 
 class VierkantEd : public crocore::Application
 {
@@ -182,16 +182,6 @@ private:
     };
     void load_model(const load_model_params_t &params);
 
-    //! result of a cached image-load: the id derived from the source-key, plus the gpu-texture
-    struct load_texture_result_t
-    {
-        vierkant::TextureId texture_id = vierkant::TextureId::nil();
-        vierkant::ImagePtr gpu_texture;
-    };
-
-    //! load an image from a project-key, via the texture-cache. bakes and caches on a miss.
-    load_texture_result_t load_texture_asset(const std::string &key, vierkant::bcn::CompressionMode mode);
-
     void load_texture(const std::string &path);
 
     void load_environment(const std::string &path);
@@ -200,17 +190,7 @@ private:
 
     static std::optional<settings_t> load_settings(const std::filesystem::path &path = "settings.json");
 
-    void save_asset_bundle(const vierkant::model::model_assets_t &mesh_assets, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::model::model_assets_t> load_asset_bundle(const std::filesystem::path &path) const;
-
     void save_material_bundle(const vierkant::material_data_t &material_data, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::material_data_t> load_material_bundle(const std::filesystem::path &path) const;
-
-    void save_texture_bundle(const vierkant::texture_variant_t &texture, const std::filesystem::path &path) const;
-
-    std::optional<vierkant::texture_variant_t> load_texture_bundle(const std::filesystem::path &path) const;
 
     void save_environment_bundle(const vierkant::environment_assets_t &assets, const std::filesystem::path &path) const;
 
@@ -225,15 +205,31 @@ private:
     //! optional zip-archive path under the project-root, depending on the cache_zip_archive setting.
     std::optional<std::filesystem::path> zip_archive_path() const;
 
-    vierkant::model::load_mesh_result_t load_mesh(const std::filesystem::path &path);
-
     void save_scene(std::filesystem::path path = {});
 
     static std::optional<vierkant::scene_data_t>
     load_scene_data(const std::filesystem::path &path = s_default_scene_path);
 
-    void build_scene(const std::optional<vierkant::scene_data_t> &scene_data, bool import = false,
-                     vierkant::SceneId scene_id = {});
+    //! load everything 'scene_data' references and add it to our scene, optionally replacing the current content
+    void build_scene(const std::optional<vierkant::scene_data_t> &scene_data, bool clear_scene,
+                     const std::string &scene_key);
+
+    //! the scene-loader, using our current settings
+    vierkant::SceneLoader &scene_loader();
+
+    //! run a function with the result of a load, on the main-thread and once it is available
+    template<typename T, typename Fn>
+    void on_loaded(std::future<T> future, Fn &&fn)
+    {
+        m_pending_loads.push_back(
+                [future = std::make_shared<std::future<T>>(std::move(future)), fn = std::forward<Fn>(fn)]() mutable {
+                    if(future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) { return false; }
+                    fn(future->get());
+                    return true;
+                });
+    }
+
+    void poll_pending_loads();
 
     struct overlay_assets_t
     {
@@ -251,7 +247,7 @@ private:
 
     void toggle_ortho_camera();
 
-    std::atomic<uint32_t> m_num_loading = 0, m_num_frames = 0;
+    std::atomic<uint32_t> m_num_frames = 0;
 
     settings_t m_settings = {};
 
@@ -261,8 +257,7 @@ private:
     // device
     vierkant::DevicePtr m_device;
 
-    VkQueue m_queue_model_loading = VK_NULL_HANDLE, m_queue_image_loading = VK_NULL_HANDLE,
-            m_queue_render = VK_NULL_HANDLE;
+    VkQueue m_queue_image_loading = VK_NULL_HANDLE, m_queue_render = VK_NULL_HANDLE;
 
     //! format for HDR render-targets (deferred lighting + post-fx). has to stay renderable.
     // B10G11R11 saves 50% memory but now seeing more&more cases with strong banding-issues
@@ -272,15 +267,8 @@ private:
     //! so this is the renderable format the convolutions render into, not what ends up resident.
     VkFormat m_hdr_texture_format = VK_FORMAT_R16G16B16A16_SFLOAT;
 
-    VkBufferUsageFlags m_mesh_buffer_flags = 0;
-
-    vierkant::primitive_assets_t m_primitive_assets;
     const vierkant::TextureId m_noise_texture_id = vierkant::TextureId::from_name("noise_texture");
     vierkant::ImagePtr m_environment_texture, m_noise_texture;
-
-    //! host-side texture/sampler store kept for bundle-serialization;
-    //! materials + the GPU-side runtime store are owned by the AssetProvider (m_asset_provider)
-    vierkant::material_data_t m_material_data;
 
     // window handle
     vierkant::WindowPtr m_window;
@@ -349,20 +337,18 @@ private:
 
     vierkant::scene_data_t m_scene_data;
 
-    //! scene-level CPU opacity-micromap cache; accumulated across loaded meshes and
-    //! handed (non-owning) to the path-tracer via settings.omm_cache
-    vierkant::model::mesh_omm_cache_t m_scene_omm_cache;
-
     //! project-root all scene-data asset-paths are stored relative to and resolved against (P1).
     //! established once per session from the top-scene dir, CWD, or an explicit --project-root.
     vierkant::project_paths_t m_project;
     bool m_project_root_explicit = false;
 
-    // track of scene/model/image-paths (stored as root-relative asset-keys, see project_paths_t)
-    std::map<vierkant::MeshId, std::filesystem::path> m_model_paths;
-    std::map<vierkant::SceneId, std::filesystem::path> m_scene_paths;
-    std::map<vierkant::TextureId, std::filesystem::path> m_texture_paths;
-    vierkant::SceneId m_scene_id;
+    //! asset-key of the current scene
+    std::string m_scene_key = s_default_scene_path;
+
+    vierkant::SceneLoaderPtr m_scene_loader;
+
+    //! loads in progress, see on_loaded. each returns true when it is done
+    std::vector<std::function<bool()>> m_pending_loads;
 };
 
 #include <serialization/components.hpp>
