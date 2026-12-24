@@ -74,6 +74,13 @@ inline VkTransformMatrixKHR vk_transform_matrix(const glm::mat4 &m)
     return ret;
 }
 
+//! the ray-tracing stage is only valid with the rayTracingPipeline feature enabled
+static VkPipelineStageFlags2 ray_tracing_stage(const vierkant::DevicePtr &device)
+{
+    return device->features().ray_tracing_pipeline.rayTracingPipeline ? VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR
+                                                                      : VK_PIPELINE_STAGE_2_NONE;
+}
+
 std::vector<const char *> RayBuilder::required_extensions()
 { return {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME}; }
 
@@ -849,8 +856,7 @@ RayBuilder::scene_acceleration_data_t RayBuilder::create_toplevel(const scene_ac
 
     // provide semaphore wait-info
     ret.semaphore_info.semaphore = context->semaphore.handle();
-    ret.semaphore_info.wait_stage =
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+    ret.semaphore_info.wait_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | ray_tracing_stage(m_device);
     ret.semaphore_info.wait_value = RayBuilder::UpdateSemaphoreValue::UPDATE_TOP;
     return ret;
 }
@@ -1100,8 +1106,7 @@ RayBuilder::build_scene_acceleration(const scene_acceleration_context_ptr &conte
     {
         vierkant::semaphore_submit_info_t wait_info = {};
         wait_info.semaphore = result.semaphore.handle();
-        wait_info.wait_stage = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR |
-                               VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        wait_info.wait_stage = ray_tracing_stage(m_device) | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
         wait_info.wait_value = RayBuilder::SemaphoreValueBuild::BUILD;
         semaphore_infos.push_back(wait_info);
     }
