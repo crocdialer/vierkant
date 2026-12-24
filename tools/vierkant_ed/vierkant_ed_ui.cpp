@@ -40,7 +40,8 @@ constexpr helper_entry_t g_helpers[] = {{VierkantEd::HELPER_GRID, "grid", vierka
                                         {VierkantEd::HELPER_PHYSICS, "physics debug-draw"},
                                         {VierkantEd::HELPER_NODE_HIERARCHY, "node hierarchy", vierkant::Key::_N},
                                         {VierkantEd::HELPER_PATHS, "paths"},
-                                        {VierkantEd::HELPER_DECALS, "decal boxes"}};
+                                        {VierkantEd::HELPER_DECALS, "decal boxes"},
+                                        {VierkantEd::HELPER_LIGHTS, "lights"}};
 
 //! a selected curve-part is valid while its object is selected and still has that point
 static bool curve_selection_valid(const vierkant::gui::curve_selection_t &sel,

@@ -312,6 +312,130 @@ static std::vector<glm::vec3> path_line_list(const vierkant::baked_curve_t &bake
     return ret;
 }
 
+//! circle or arc around 'center' in the plane of 'u' and 'v', as a line-list
+static void add_circle(std::vector<glm::vec3> &lines, const glm::vec3 &center, const glm::vec3 &u, const glm::vec3 &v,
+                       float radius, float start_angle = 0.f, float end_angle = glm::two_pi<float>())
+{
+    constexpr uint32_t num_segments = 48;
+    const auto steps = std::max<uint32_t>(
+            1, static_cast<uint32_t>(std::ceil(num_segments * (end_angle - start_angle) / glm::two_pi<float>())));
+    auto point = [&](uint32_t i) {
+        const float a = start_angle + (end_angle - start_angle) * static_cast<float>(i) / static_cast<float>(steps);
+        return center + radius * (std::cos(a) * u + std::sin(a) * v);
+    };
+    for(uint32_t i = 0; i < steps; ++i)
+    {
+        lines.push_back(point(i));
+        lines.push_back(point(i + 1));
+    }
+}
+
+//! arrow from the origin along -z, as a line-list
+static void add_arrow(std::vector<glm::vec3> &lines, float length)
+{
+    const glm::vec3 tip = {0.f, 0.f, -length};
+    const float head = .2f * length;
+    lines.push_back(glm::vec3(0.f));
+    lines.push_back(tip);
+    for(const auto &dir: {glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(0, -1, 0)})
+    {
+        lines.push_back(tip);
+        lines.push_back(tip + glm::vec3(0.f, 0.f, head) + .5f * head * dir);
+    }
+}
+
+//! a light's shape as a line-list in light-space (-z: direction, x: tangent).
+//! 'screen_length' is the world-length of a fixed on-screen size, used where the light has no finite size
+static std::vector<glm::vec3> light_line_list(const vierkant::lightsource_t &light, float screen_length, bool selected)
+{
+    constexpr glm::vec3 x = {1, 0, 0}, y = {0, 1, 0}, z = {0, 0, 1};
+    const bool has_range = light.range > 0.f && std::isfinite(light.range);
+    std::vector<glm::vec3> lines;
+
+    switch(light.type)
+    {
+        case vierkant::LightType::Omni:
+            if(selected && has_range)
+            {
+                add_circle(lines, {}, x, y, light.range);
+                add_circle(lines, {}, x, z, light.range);
+                add_circle(lines, {}, y, z, light.range);
+            }
+            break;
+
+        case vierkant::LightType::Spot:
+        {
+            // slant length of the cone is the range, as a sphere-cap
+            const float length = selected && has_range ? light.range : screen_length;
+            auto cone_circle = [&](float angle) {
+                add_circle(lines, {0.f, 0.f, -length * std::cos(angle)}, x, y, length * std::sin(angle));
+            };
+            cone_circle(light.outer_cone_angle);
+            if(selected && light.inner_cone_angle > 0.f) { cone_circle(light.inner_cone_angle); }
+
+            const float r = length * std::sin(light.outer_cone_angle), d = -length * std::cos(light.outer_cone_angle);
+            for(const auto &dir: {x, -x, y, -y})
+            {
+                lines.push_back(glm::vec3(0.f));
+                lines.push_back(r * dir + glm::vec3(0.f, 0.f, d));
+            }
+            lines.push_back(glm::vec3(0.f));
+            lines.push_back(-length * z);
+            break;
+        }
+
+        case vierkant::LightType::Directional: add_arrow(lines, screen_length); break;
+
+        case vierkant::LightType::Rect:
+        {
+            const glm::vec3 corners[] = {{-light.size.x, -light.size.y, 0.f},
+                                         {light.size.x, -light.size.y, 0.f},
+                                         {light.size.x, light.size.y, 0.f},
+                                         {-light.size.x, light.size.y, 0.f}};
+            for(uint32_t i = 0; i < 4; ++i)
+            {
+                lines.push_back(corners[i]);
+                lines.push_back(corners[(i + 1) % 4]);
+            }
+            add_arrow(lines, .5f * screen_length);
+            break;
+        }
+
+        case vierkant::LightType::Disk:
+            add_circle(lines, {}, x, y, light.size.x);
+            add_arrow(lines, .5f * screen_length);
+            break;
+
+        case vierkant::LightType::Sphere:
+            add_circle(lines, {}, x, y, light.size.x);
+            add_circle(lines, {}, x, z, light.size.x);
+            add_circle(lines, {}, y, z, light.size.x);
+            break;
+
+        case vierkant::LightType::Tube:
+        {
+            // axis along z, half-spheres as caps
+            const float r = light.size.x, h = light.size.y;
+            for(const float side: {1.f, -1.f})
+            {
+                const glm::vec3 center = side * h * z;
+                add_circle(lines, center, x, y, r);
+                add_circle(lines, center, x, side * z, r, 0.f, glm::pi<float>());
+                add_circle(lines, center, y, side * z, r, 0.f, glm::pi<float>());
+            }
+            for(const auto &dir: {x, -x, y, -y})
+            {
+                lines.push_back(r * dir + h * z);
+                lines.push_back(r * dir - h * z);
+            }
+            break;
+        }
+
+        case vierkant::LightType::Area: break;
+    }
+    return lines;
+}
+
 //! first object carrying a camera-component below 'root', excluding 'root' itself
 static vierkant::Object3D *find_eye(vierkant::Object3D *root)
 {
@@ -476,7 +600,14 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
             }
         }
 
-        // paths and decal-boxes: all of them, the selected ones brighter
+        // world-length of 'px' pixels at a view-space position (perspective: w = -z, ortho: w = 1)
+        auto world_length = [&cam_projection, height = m_renderer_overlay.viewport.height](const glm::vec3 &view_pos,
+                                                                                           float px) {
+            const float w = cam_projection[2][3] * view_pos.z + cam_projection[3][3];
+            return px * 2.f * std::abs(w) / (std::abs(cam_projection[1][1]) * height);
+        };
+
+        // paths, decal-boxes and lights: all of them, the selected ones brighter
         vierkant::LambdaVisitor path_visitor;
         path_visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
             if(!obj.enabled || (obj.layers & vierkant::LAYER_EDITOR)) { return false; }
@@ -498,6 +629,25 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
                 m_draw_context.draw_lines(m_renderer_overlay, decal_box_lines(),
                                           selected ? decal_color : decal_color * dimmed,
                                           view_transform * obj.global_transform(), cam_projection);
+            }
+            const auto *light_cmp = obj.get_component_ptr<vierkant::lightsource_component_t>();
+            const auto *light = light_cmp ? m_scene->asset_provider()->light(light_cmp->light_id) : nullptr;
+            if(light && (m_settings.helper_flags & HELPER_LIGHTS))
+            {
+                // scale has no effect on lights
+                auto transform = obj.global_transform();
+                transform.scale = glm::vec3(1.f);
+                const auto modelview = view_transform * transform;
+
+                // light-color at full brightness
+                const float max_color = std::max({light->color.x, light->color.y, light->color.z});
+                const glm::vec4 color = max_color > 0.f ? glm::vec4(light->color / max_color, 1.f) : glm::vec4(1.f);
+
+                constexpr float length_px = 80.f;
+                m_draw_context.draw_lines(
+                        m_renderer_overlay,
+                        light_line_list(*light, world_length(modelview.translation, length_px), selected),
+                        selected ? color : color * dimmed, modelview, cam_projection);
             }
             return true;
         });
