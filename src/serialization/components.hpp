@@ -181,7 +181,9 @@ void serialize(Archive &archive, vierkant::PBRDeferred::settings_t &render_setti
             cereal::make_nvp("max_ao_distance", render_settings.max_ao_distance),
             cereal::make_nvp("bloom", render_settings.bloom),
             cereal::make_nvp("depth_of_field", render_settings.depth_of_field),
-            cereal::make_nvp("use_dof_focus_overlay", render_settings.use_dof_focus_overlay));
+            cereal::make_nvp("use_dof_focus_overlay", render_settings.use_dof_focus_overlay),
+            cereal::make_optional_nvp("motionblur", render_settings.motionblur),
+            cereal::make_optional_nvp("motionblur_gain", render_settings.motionblur_gain));
 }
 
 template<class Archive>

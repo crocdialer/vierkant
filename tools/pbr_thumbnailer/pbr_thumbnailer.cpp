@@ -25,6 +25,7 @@
 #include <vierkant/PBRDeferred.hpp>
 #include <vierkant/PBRPathTracer.hpp>
 #include <vierkant/cubemap_utils.hpp>
+#include <vierkant/device_features.hpp>
 #include <vierkant/model/model_loading.hpp>
 
 #include "pbr_thumbnailer.h"
@@ -177,26 +178,23 @@ bool PBRThumbnailer::create_graphics_context()
     instance_info.use_validation_layers = m_settings.use_validation;
     m_context.instance = vierkant::Instance(instance_info);
 
-    VkPhysicalDevice physical_device = m_context.instance.physical_devices().front();
+    VkPhysicalDevice physical_device = vierkant::select_physical_device(m_context.instance);
 
-    for(const auto &pd: m_context.instance.physical_devices())
-    {
-        VkPhysicalDeviceProperties2 device_props = vierkant::device_properties(pd);
-
-        if(device_props.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
-        {
-            physical_device = pd;
-            break;
-        }
-    }
     // print vulkan-/driver-/vierkant-version
     spdlog::debug(vierkant::device_info(physical_device));
 
-    // check raytracing-pipeline + ray-query support (path-tracer shaders require both)
-    m_settings.use_pathtracer =
-            m_settings.use_pathtracer &&
-            vierkant::check_device_extension_support(physical_device, vierkant::RayTracer::required_extensions()) &&
-            vierkant::check_device_extension_support(physical_device, {VK_KHR_RAY_QUERY_EXTENSION_NAME});
+    // path-tracer shaders require both raytracing-pipeline and ray-queries
+    const bool path_tracer_requested = m_settings.use_pathtracer;
+    const auto features = vierkant::supported_features(physical_device, {.ray_queries = path_tracer_requested,
+                                                                         .raytracing_pipeline = path_tracer_requested,
+                                                                         .opacity_micromaps = false,
+                                                                         .mesh_shader = false,
+                                                                         .descriptor_heap = false});
+    m_settings.use_pathtracer = features.ray_queries && features.raytracing_pipeline;
+    if(path_tracer_requested && !m_settings.use_pathtracer)
+    {
+        spdlog::warn("using fallback rasterizer: path-tracer was requested, but is not supported");
+    }
 
     // create device
     vierkant::Device::create_info_t device_info = {};
@@ -205,19 +203,7 @@ bool PBRThumbnailer::create_graphics_context()
     device_info.physical_device = physical_device;
     device_info.direct_function_pointers = true;
 
-    // add the raytracing-extensions
-    if(m_settings.use_pathtracer)
-    {
-        device_info.extensions = crocore::concat_containers<const char *>(vierkant::RayTracer::required_extensions(),
-                                                                          vierkant::RayBuilder::required_extensions());
-        device_info.extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
-        if(!vierkant::check_device_extension_support(physical_device, device_info.extensions))
-        {
-            spdlog::warn("using fallback rasterizer: path-tracer was requested, but required extensions are not "
-                         "available {}",
-                         device_info.extensions);
-        }
-    }
+    device_info.extensions = vierkant::required_extensions(features);
     m_context.device = vierkant::Device::create(device_info);
 
     // setup a scene-renderer
