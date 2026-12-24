@@ -474,6 +474,9 @@ public:
     bool add_object(uint32_t objectId, const vierkant::transform_t &transform,
                     const vierkant::physics_component_t &cmp);
     void remove_object(uint32_t objectId, const vierkant::physics_component_t &cmp = {});
+
+    //! remove the body of an object, but keep its callbacks. add_object makes a new one
+    void remove_body(uint32_t objectId, const vierkant::physics_component_t &cmp = {});
     [[nodiscard]] bool contains(uint32_t objectId) const;
 
     //! read simulation-results (ground-state) back into a character. no-op if the object is not a character
@@ -486,6 +489,7 @@ public:
                          const resolve_fn_t &resolve);
     void remove_constraints(uint32_t objectId);
 
+    //! callbacks stay until remove_object, also if the object gets a new body
     void set_callbacks(uint32_t objectId, const callbacks_t &callbacks);
 
     //! run callbacks for all contacts since the last call, on the calling thread. callbacks may add and remove objects.

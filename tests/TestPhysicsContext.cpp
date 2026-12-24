@@ -829,6 +829,138 @@ TEST(PhysicsContext, contact_end_of_removed_object)
     EXPECT_EQ(end, std::vector<uint32_t>{object_id});
 }
 
+//! a sphere with callbacks above the ground, or inside a trigger that has callbacks too
+struct contact_scene_t
+{
+    std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();
+    std::shared_ptr<vierkant::PhysicsScene> scene = vierkant::PhysicsScene::create(object_store);
+    vierkant::Object3DPtr trigger, sphere;
+
+    //! contact-events per object, true for contact_begin
+    std::map<uint32_t, std::vector<bool>> events;
+    vierkant::PhysicsContext::callbacks_t callbacks;
+
+    explicit contact_scene_t(bool use_trigger)
+    {
+        callbacks.contact_begin = [this](uint32_t object_id, uint32_t) { events[object_id].push_back(true); };
+        callbacks.contact_end = [this](uint32_t object_id, uint32_t) { events[object_id].push_back(false); };
+
+        if(use_trigger)
+        {
+            trigger = object_store->create_object();
+            trigger->add_component<vierkant::physics_component_t>(
+                    {.shape = collision::box_t{.half_extents = glm::vec3(5.f)}, .sensor = true});
+            scene->add_object(trigger);
+            scene->physics_context().set_callbacks(trigger->id(), callbacks);
+        }
+        else { create_ground(object_store, scene, {50.f, .5f, 50.f}); }
+
+        sphere = object_store->create_object();
+        sphere->set_transform({.translation = {0.f, 1.f, 0.f}});
+        sphere->add_component<vierkant::physics_component_t>(
+                {.shape = collision::sphere_t{.radius = .5f}, .mass = 1.f});
+        scene->add_object(sphere);
+        scene->physics_context().set_callbacks(sphere->id(), callbacks);
+    }
+
+    void update(uint32_t num_steps)
+    {
+        for(uint32_t i = 0; i < num_steps; ++i) { scene->update(1.0 / 60.0); }
+    }
+};
+
+TEST(PhysicsContext, callbacks_survive_new_body)
+{
+    // the body is made again before the sphere reaches the ground
+    for(bool disable: {false, true})
+    {
+        contact_scene_t s(false);
+        s.update(1);
+        EXPECT_TRUE(s.events.empty());
+
+        if(disable)
+        {
+            s.sphere->enabled = false;
+            s.update(1);
+            EXPECT_FALSE(s.scene->physics_context().contains(s.sphere->id()));
+            s.sphere->enabled = true;
+        }
+        else { s.sphere->get_component<physics_component_t>().mode = physics_component_t::UPDATE; }
+
+        s.update(60);
+        ASSERT_FALSE(s.events[s.sphere->id()].empty()) << "disable: " << disable;
+        EXPECT_TRUE(s.events[s.sphere->id()].front());
+    }
+}
+
+TEST(PhysicsContext, contact_end_of_disabled_object)
+{
+    contact_scene_t s(true);
+    s.update(1);
+    s.sphere->enabled = false;
+    s.update(2);
+
+    const std::vector<bool> expected = {true, false};
+    EXPECT_EQ(s.events[s.sphere->id()], expected);
+    EXPECT_EQ(s.events[s.trigger->id()], expected);
+}
+
+TEST(PhysicsContext, contact_stays_with_new_body)
+{
+    // either of the two touching objects gets a new body
+    for(bool update_trigger: {false, true})
+    {
+        contact_scene_t s(true);
+        s.update(1);
+        auto &obj = update_trigger ? s.trigger : s.sphere;
+        obj->get_component<physics_component_t>().mode = physics_component_t::UPDATE;
+        s.update(3);
+
+        const std::vector<bool> expected = {true};
+        EXPECT_EQ(s.events[s.sphere->id()], expected) << "update_trigger: " << update_trigger;
+        EXPECT_EQ(s.events[s.trigger->id()], expected) << "update_trigger: " << update_trigger;
+
+        // the contact still ends
+        s.scene->remove_object(s.sphere);
+        s.update(1);
+        EXPECT_EQ(s.events[s.trigger->id()], std::vector<bool>({true, false})) << "update_trigger: " << update_trigger;
+    }
+}
+
+TEST(PhysicsContext, remove_object_drops_callbacks)
+{
+    // with and without a body
+    for(bool has_body: {false, true})
+    {
+        contact_scene_t s(true);
+        if(has_body) { s.update(1); }
+        s.events.clear();
+
+        // no callbacks after it was removed and added again, the trigger still has its own
+        s.scene->remove_object(s.sphere);
+        s.scene->add_object(s.sphere);
+        s.update(1);
+        EXPECT_TRUE(s.events[s.sphere->id()].empty()) << "has_body: " << has_body;
+
+        // the old contact ends before the new one begins
+        const std::vector<bool> expected = has_body ? std::vector<bool>{false, true} : std::vector<bool>{true};
+        EXPECT_EQ(s.events[s.trigger->id()], expected) << "has_body: " << has_body;
+    }
+
+    // same for a removed physics-component
+    contact_scene_t s(true);
+    s.update(1);
+    const auto cmp = s.sphere->get_component<physics_component_t>();
+    s.sphere->get_component<physics_component_t>().mode = physics_component_t::REMOVE;
+    s.update(1);
+    EXPECT_FALSE(s.sphere->has_component<physics_component_t>());
+    s.events.clear();
+    s.sphere->add_component(cmp).mode = physics_component_t::UPDATE;
+    s.update(1);
+    EXPECT_TRUE(s.events[s.sphere->id()].empty());
+    EXPECT_EQ(s.events[s.trigger->id()], std::vector<bool>{true});
+}
+
 TEST(PhysicsContext, clear_scene_from_contact)
 {
     std::shared_ptr<vierkant::ObjectStore> object_store = vierkant::create_object_store();

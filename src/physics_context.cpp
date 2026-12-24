@@ -760,7 +760,7 @@ public:
         const auto obj1 = static_cast<uint32_t>(inBody1.GetUserData());
         const auto obj2 = static_cast<uint32_t>(inBody2.GetUserData());
         {
-            std::shared_lock lock(mutex);
+            std::shared_lock lock(callback_mutex);
             if(!callback_map.contains(obj1) && !callback_map.contains(obj2)) { return; }
         }
 
@@ -770,7 +770,7 @@ public:
         {
             pair.object_id1 = obj1;
             pair.object_id2 = obj2;
-            contact_events.push_back({obj1, obj2, true});
+            if(!object_contacts[object_key(obj1, obj2)]++) { contact_events.push_back({obj1, obj2, true}); }
         }
     }
 
@@ -787,9 +787,31 @@ public:
         auto it = contact_pairs.find(contact_key(inSubShapePair.GetBody1ID(), inSubShapePair.GetBody2ID()));
         if(it != contact_pairs.end() && !--it->second.num_contacts)
         {
-            contact_events.push_back({it->second.object_id1, it->second.object_id2, false});
+            const auto [obj1, obj2, num_contacts] = it->second;
             contact_pairs.erase(it);
+
+            auto object_it = object_contacts.find(object_key(obj1, obj2));
+            if(!--object_it->second)
+            {
+                object_contacts.erase(object_it);
+                contact_events.push_back({obj1, obj2, false});
+            }
         }
+    }
+
+    //! end all contacts of an object now, jolt reports them with the next step
+    void end_contacts(uint32_t object_id)
+    {
+        std::unique_lock lock(contact_mutex);
+        std::erase_if(contact_pairs, [this, object_id](const auto &item) {
+            const auto &pair = item.second;
+            if(pair.object_id1 != object_id && pair.object_id2 != object_id) { return false; }
+            if(object_contacts.erase(object_key(pair.object_id1, pair.object_id2)))
+            {
+                contact_events.push_back({pair.object_id1, pair.object_id2, false});
+            }
+            return true;
+        });
     }
 
     JPH::SoftBodyValidateResult
@@ -848,6 +870,9 @@ public:
     //! lookup of callback-structs
     std::unordered_map<uint32_t, vierkant::PhysicsContext::callbacks_t> callback_map;
 
+    //! guards callback_map. physics-jobs take it while jolt holds its locks, so never call jolt with it
+    std::shared_mutex callback_mutex;
+
     //! two touching bodies. compound- and mesh-shapes have a contact per sub-shape
     struct contact_pair_t
     {
@@ -860,6 +885,12 @@ public:
     static uint64_t contact_key(const JPH::BodyID &body1, const JPH::BodyID &body2)
     { return static_cast<uint64_t>(body1.GetIndexAndSequenceNumber()) << 32 | body2.GetIndexAndSequenceNumber(); }
 
+    //! number of contact_pairs per two objects. more than one while an object gets a new body
+    std::unordered_map<uint64_t, uint32_t> object_contacts;
+
+    static uint64_t object_key(uint32_t object_id1, uint32_t object_id2)
+    { return static_cast<uint64_t>(std::min(object_id1, object_id2)) << 32 | std::max(object_id1, object_id2); }
+
     //! contacts that began or ended, waiting for PhysicsContext::dispatch_contacts
     struct contact_event_t
     {
@@ -869,7 +900,7 @@ public:
     };
     std::vector<contact_event_t> contact_events;
 
-    //! guards contact_pairs and contact_events, written by physics-jobs
+    //! guards contact_pairs, object_contacts and contact_events, written by physics-jobs
     std::mutex contact_mutex;
 
     std::shared_mutex mutex;
@@ -1106,7 +1137,7 @@ bool PhysicsContext::add_object(uint32_t objectId, const vierkant::transform_t &
                                 const vierkant::physics_component_t &cmp)
 {
     // avoid duplicates
-    remove_object(objectId, cmp);
+    remove_body(objectId, cmp);
 
     auto shape_id = create_collision_shape(cmp.shape);
 
@@ -1179,13 +1210,22 @@ bool PhysicsContext::add_object(uint32_t objectId, const vierkant::transform_t &
 
 void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_component_t &cmp)
 {
+    remove_body(objectId, cmp);
+    m_engine->jolt.end_contacts(objectId);
+
+    std::unique_lock lock(m_engine->jolt.callback_mutex);
+    m_engine->jolt.callback_map.erase(objectId);
+}
+
+void PhysicsContext::remove_body(uint32_t objectId, const vierkant::physics_component_t &cmp)
+{
     // remove constraints
     remove_constraints(objectId);
 
     std::unique_lock lock(m_engine->jolt.mutex);
     if(const auto it = m_engine->jolt.body_id_map.find(objectId); it != m_engine->jolt.body_id_map.end())
     {
-        spdlog::trace("PhysicsContext::remove_object: obj: {} / body {}", objectId, it->second.GetIndex());
+        spdlog::trace("PhysicsContext::remove_body: obj: {} / body {}", objectId, it->second.GetIndex());
         auto &body_interface = m_engine->jolt.physics_system.GetBodyInterface();
 
         // characters own their body, its destruction is handled by JPH::Character's destructor
@@ -1202,7 +1242,6 @@ void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_co
         }
 
         m_engine->jolt.body_id_map.erase(it);
-        m_engine->jolt.callback_map.erase(objectId);
 
         // check if shape shall be removed too
         auto shape_it = m_engine->jolt.shape_ids.find(cmp.shape);
@@ -1211,8 +1250,8 @@ void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_co
             auto &[shape_id, count] = shape_it->second;
             if(!--count)
             {
-                m_engine->jolt.shape_ids.erase(shape_it);
                 m_engine->jolt.shapes.erase(shape_id);
+                m_engine->jolt.shape_ids.erase(shape_it);
             }
         }
     }
@@ -1773,7 +1812,7 @@ void PhysicsContext::set_threadpool(crocore::ThreadPool &pool)
 
 void PhysicsContext::set_callbacks(uint32_t objectId, const PhysicsContext::callbacks_t &callbacks)
 {
-    std::unique_lock lock(m_engine->jolt.mutex);
+    std::unique_lock lock(m_engine->jolt.callback_mutex);
     m_engine->jolt.callback_map[objectId] = callbacks;
 }
 
@@ -1791,7 +1830,7 @@ void PhysicsContext::dispatch_contacts()
     auto notify = [this](uint32_t object_id, uint32_t other_id, bool begin) {
         callbacks_t::contact_cb_t callback;
         {
-            std::shared_lock lock(m_engine->jolt.mutex);
+            std::shared_lock lock(m_engine->jolt.callback_mutex);
             const auto it = m_engine->jolt.callback_map.find(object_id);
             if(it == m_engine->jolt.callback_map.end()) { return; }
             callback = begin ? it->second.contact_begin : it->second.contact_end;
@@ -2074,7 +2113,7 @@ void PhysicsScene::update(double time_delta)
             else
             {
                 phys_cmp->mode = physics_component_t::INACTIVE;
-                m_context.remove_object(obj->id(), *phys_cmp);
+                m_context.remove_body(obj->id(), *phys_cmp);
             }
         }
         else if(obj_enabled && phys_cmp->mode == physics_component_t::INACTIVE)
@@ -2089,7 +2128,7 @@ void PhysicsScene::update(double time_delta)
         else if(!obj_enabled)
         {
             phys_cmp->mode = physics_component_t::INACTIVE;
-            m_context.remove_object(obj->id(), *phys_cmp);
+            m_context.remove_body(obj->id(), *phys_cmp);
         }
 
         set_simulation_driven(obj, obj_enabled && !is_movable(*phys_cmp));
