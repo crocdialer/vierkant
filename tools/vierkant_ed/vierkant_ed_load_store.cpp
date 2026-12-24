@@ -189,7 +189,7 @@ void VierkantEd::save_settings(VierkantEd::settings_t settings, const std::files
     window_info.vsync = m_window->swapchain().v_sync();
     window_info.color_mode = m_window->swapchain().color_mode();
     settings.window_info = window_info;
-    settings.display_settings = m_window->display_settings();
+    settings.render.display = m_window->display_settings();
 
     // logger settings
     settings.log_level = spdlog::get_level();
@@ -207,9 +207,9 @@ void VierkantEd::save_settings(VierkantEd::settings_t settings, const std::files
     settings.ortho_camera = cam_cmp && cam_cmp->projection == vierkant::camera_component_t::ORTHO;
 
     // renderer settings
-    settings.pbr_settings = m_pbr_renderer->settings;
-    if(m_path_tracer) { settings.path_tracer_settings = m_path_tracer->settings; }
-    settings.path_tracing = m_scene_renderer == m_path_tracer;
+    settings.render.pbr_deferred = m_pbr_renderer->settings;
+    if(m_path_tracer) { settings.render.path_tracer = m_path_tracer->settings; }
+    settings.render.path_tracing = m_scene_renderer == m_path_tracer;
 
     std::ofstream ofs(path.string());
     try
@@ -483,20 +483,20 @@ bool VierkantEd::parse_override_settings(int argc, char *argv[])
     if(result.count("quiet")) { m_settings.log_level = spdlog::level::info; }
     if(result.count("raytracing"))
     {
-        m_settings.enable_ray_query_features = true;
-        m_settings.enable_raytracing_pipeline_features = true;
-        m_settings.path_tracing = true;
+        m_settings.device_features.ray_queries = true;
+        m_settings.device_features.raytracing_pipeline = true;
+        m_settings.render.path_tracing = true;
     }
     if(result.count("no-raytracing"))
     {
-        m_settings.enable_ray_query_features = false;
-        m_settings.enable_raytracing_pipeline_features = false;
-        m_settings.path_tracing = false;
+        m_settings.device_features.ray_queries = false;
+        m_settings.device_features.raytracing_pipeline = false;
+        m_settings.render.path_tracing = false;
     }
-    if(result.count("mesh-shader")) { m_settings.enable_mesh_shader_device_features = true; }
-    if(result.count("no-mesh-shader")) { m_settings.enable_mesh_shader_device_features = false; }
-    if(result.count("descriptor-heap")) { m_settings.enable_descriptor_heap = true; }
-    if(result.count("no-descriptor-heap")) { m_settings.enable_descriptor_heap = false; }
+    if(result.count("mesh-shader")) { m_settings.device_features.mesh_shader = true; }
+    if(result.count("no-mesh-shader")) { m_settings.device_features.mesh_shader = false; }
+    if(result.count("descriptor-heap")) { m_settings.device_features.descriptor_heap = true; }
+    if(result.count("no-descriptor-heap")) { m_settings.device_features.descriptor_heap = false; }
     spdlog::set_level(m_settings.log_level);
     return true;
 }

@@ -12,13 +12,12 @@
 #include <filesystem>
 #include <spdlog/spdlog.h>
 #include <vierkant/CameraControl.hpp>
-#include <vierkant/PBRDeferred.hpp>
-#include <vierkant/PBRPathTracer.hpp>
 #include <vierkant/SceneLoader.hpp>
 #include <vierkant/imgui/imgui_util.h>
 #include <vierkant/object_overlay.hpp>
 #include <vierkant/physics_context.hpp>
 #include <vierkant/physics_debug_draw.hpp>
+#include <vierkant/scene_renderers.hpp>
 
 class VierkantEd : public crocore::Application
 {
@@ -61,9 +60,7 @@ public:
                                                        .sample_count = VK_SAMPLE_COUNT_1_BIT,
                                                        .title = "vierkant_ed"};
 
-        vierkant::PBRDeferred::settings_t pbr_settings = {};
-        vierkant::PBRPathTracer::settings_t path_tracer_settings = {};
-        vierkant::DisplayOutput::settings_t display_settings = {};
+        vierkant::render_settings_t render = {};
 
         //! bake-settings in use. those stored with a project take precedence, see load_project_settings
         vierkant::bake_settings_t bake = {};
@@ -81,20 +78,12 @@ public:
         //! bitmask of HelperFlagBits
         uint32_t helper_flags = s_default_helper_flags;
 
-        bool path_tracing = false;
-
         bool cache_mesh_bundles = false;
 
         bool cache_zip_archive = false;
 
-        bool enable_raytracing_pipeline_features = true;
-
-        bool enable_ray_query_features = true;
-
-        bool enable_mesh_shader_device_features = true;
-
-        //! bind descriptors through VK_EXT_descriptor_heap, if supported
-        bool enable_descriptor_heap = true;
+        //! requested features. those not supported are cleared during device-creation
+        vierkant::device_features_t device_features = {};
 
         vierkant::OrbitCameraPtr orbit_camera = vierkant::OrbitCamera::create();
         vierkant::FlyCameraPtr fly_camera = vierkant::FlyCamera::create();
@@ -348,24 +337,24 @@ void serialize(Archive &ar, VierkantEd::settings_t &settings)
        cereal::make_nvp("use_debug_labels", settings.use_debug_labels),
        cereal::make_nvp("log_level", settings.log_level), cereal::make_nvp("log_file", settings.log_file),
        cereal::make_nvp("recent_files", settings.recent_files), cereal::make_nvp("window", settings.window_info),
-       cereal::make_nvp("pbr_settings", settings.pbr_settings),
-       cereal::make_nvp("path_tracer_settings", settings.path_tracer_settings),
-       cereal::make_optional_nvp("display_settings", settings.display_settings),
+       cereal::make_nvp("pbr_settings", settings.render.pbr_deferred),
+       cereal::make_nvp("path_tracer_settings", settings.render.path_tracer),
+       cereal::make_optional_nvp("display_settings", settings.render.display),
        cereal::make_nvp("draw_ui", settings.draw_ui),
        cereal::make_nvp("ui_draw_view_controls", settings.ui_draw_view_controls),
        cereal::make_nvp("font_url", settings.font_url), cereal::make_nvp("ui_scale", settings.ui_scale),
        cereal::make_nvp("ui_font_scale", settings.ui_font_scale),
        cereal::make_optional_nvp("helper_flags", settings.helper_flags, VierkantEd::s_default_helper_flags),
-       cereal::make_nvp("path_tracing", settings.path_tracing),
+       cereal::make_nvp("path_tracing", settings.render.path_tracing),
        cereal::make_nvp("texture_compression", settings.bake.compress_textures),
        cereal::make_optional_nvp("opacity_micromaps", settings.bake.opacity_micromaps),
        cereal::make_nvp("mesh_buffer_params", settings.bake.mesh_buffer_params),
        cereal::make_nvp("cache_mesh_bundles", settings.cache_mesh_bundles),
        cereal::make_nvp("cache_zip_archive", settings.cache_zip_archive),
-       cereal::make_nvp("enable_raytracing_pipeline_features", settings.enable_raytracing_pipeline_features),
-       cereal::make_nvp("enable_ray_query_features", settings.enable_ray_query_features),
-       cereal::make_nvp("enable_mesh_shader_device_features", settings.enable_mesh_shader_device_features),
-       cereal::make_optional_nvp("enable_descriptor_heap", settings.enable_descriptor_heap, true),
+       cereal::make_nvp("enable_raytracing_pipeline_features", settings.device_features.raytracing_pipeline),
+       cereal::make_nvp("enable_ray_query_features", settings.device_features.ray_queries),
+       cereal::make_nvp("enable_mesh_shader_device_features", settings.device_features.mesh_shader),
+       cereal::make_optional_nvp("enable_descriptor_heap", settings.device_features.descriptor_heap, true),
        cereal::make_nvp("orbit_camera", settings.orbit_camera), cereal::make_nvp("fly_camera", settings.fly_camera),
        cereal::make_optional_nvp("camera_control", settings.camera_control,
                                  VierkantEd::CameraControlMode::Orbit),

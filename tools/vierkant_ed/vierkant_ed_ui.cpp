@@ -435,7 +435,7 @@ void VierkantEd::create_ui()
                     if(auto settings = load_settings()) { m_settings = std::move(*settings); }
                     load_project_settings();
                     create_camera_controls();
-                    if(m_settings.path_tracing) { m_scene_renderer = m_path_tracer; }
+                    if(m_settings.render.path_tracing && m_path_tracer) { m_scene_renderer = m_path_tracer; }
                     else
                     {
                         m_scene_renderer = m_pbr_renderer;

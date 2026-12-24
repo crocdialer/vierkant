@@ -132,18 +132,7 @@ void VierkantEd::create_context_and_window()
     m_settings.window_info.instance = m_instance.handle();
     m_window = vierkant::Window::create(m_settings.window_info);
 
-    VkPhysicalDevice physical_device = m_instance.physical_devices().front();
-
-    for(const auto &pd: m_instance.physical_devices())
-    {
-        VkPhysicalDeviceProperties2 device_props = vierkant::device_properties(pd);
-
-        if(device_props.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
-        {
-            physical_device = pd;
-            break;
-        }
-    }
+    VkPhysicalDevice physical_device = vierkant::select_physical_device(m_instance);
     spdlog::info(vierkant::device_info(physical_device));
 
     // create device
@@ -157,59 +146,14 @@ void VierkantEd::create_context_and_window()
     // limit number of queues
     device_info.max_num_queues = 4;
 
-    // check raytracing-pipeline support
-    m_settings.enable_raytracing_pipeline_features =
-            m_settings.enable_raytracing_pipeline_features &&
-            vierkant::check_device_extension_support(physical_device, vierkant::RayTracer::required_extensions());
-
-    // add the raytracing-extensions
-    if(m_settings.enable_raytracing_pipeline_features)
-    {
-        device_info.extensions = vierkant::RayTracer::required_extensions();
-    }
-
-    // check ray-query support
-    m_settings.enable_ray_query_features =
-            m_settings.enable_ray_query_features &&
-            vierkant::check_device_extension_support(physical_device, vierkant::RayBuilder::required_extensions()) &&
-            vierkant::check_device_extension_support(physical_device, {VK_KHR_RAY_QUERY_EXTENSION_NAME});
-
-    // add the raytracing-extensions
-    if(m_settings.enable_ray_query_features)
-    {
-        for(const auto &ext: vierkant::RayBuilder::required_extensions()) { device_info.extensions.push_back(ext); }
-        device_info.extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
-    }
-
-    // check mesh-shader support
-    m_settings.enable_mesh_shader_device_features =
-            m_settings.enable_mesh_shader_device_features &&
-            vierkant::check_device_extension_support(physical_device, {VK_EXT_MESH_SHADER_EXTENSION_NAME});
-
-    if(m_settings.enable_mesh_shader_device_features)
-    {
-        device_info.extensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
-    }
-
-    if(vierkant::check_device_extension_support(physical_device, {VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME}))
-    {
-        device_info.extensions.push_back(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME);
-    }
-
-    // check descriptor-heap support
-    m_settings.enable_descriptor_heap =
-            m_settings.enable_descriptor_heap &&
-            vierkant::check_device_extension_support(physical_device, vierkant::DescriptorHeap::required_extensions());
-
-    if(m_settings.enable_descriptor_heap)
-    {
-        for(const auto &ext: vierkant::DescriptorHeap::required_extensions()) { device_info.extensions.push_back(ext); }
-    }
+    // optional features, as far as supported
+    m_settings.device_features = vierkant::supported_features(physical_device, m_settings.device_features);
+    device_info.extensions = vierkant::required_extensions(m_settings.device_features);
 
     m_device = vierkant::Device::create(device_info);
     m_window->create_swapchain(m_device, std::min(m_device->max_usable_samples(), m_settings.window_info.sample_count),
                                m_settings.window_info.vsync, m_settings.window_info.color_mode);
-    m_window->display_settings() = m_settings.display_settings;
+    m_window->display_settings() = m_settings.render.display;
 
     // create a WindowDelegate
     vierkant::window_delegate_t window_delegate = {};
@@ -234,7 +178,7 @@ void VierkantEd::create_context_and_window()
 
     // with a descriptor-heap, users of the pipeline-cache bind descriptors through it
     vierkant::DescriptorHeapPtr descriptor_heap;
-    if(m_settings.enable_descriptor_heap)
+    if(m_settings.device_features.descriptor_heap)
     {
         vierkant::DescriptorHeap::create_info_t heap_info = {};
         heap_info.device = m_device;
@@ -242,7 +186,7 @@ void VierkantEd::create_context_and_window()
         descriptor_heap = vierkant::DescriptorHeap::create(heap_info);
     }
     m_pipeline_cache = vierkant::PipelineCache::create(m_device, descriptor_heap);
-    spdlog::debug("descriptor-heap: {}", m_settings.enable_descriptor_heap);
+    spdlog::debug("descriptor-heap: {}", m_settings.device_features.descriptor_heap);
 
     // set some separate queues for background stuff
     uint32_t i = 1;
@@ -251,20 +195,11 @@ void VierkantEd::create_context_and_window()
     m_queue_image_loading = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
     m_queue_render = m_device->queues(vierkant::Device::Queue::GRAPHICS)[i++ % num_queues].queue;
 
-    // buffer-flags for mesh-buffers
-    VkBufferUsageFlags mesh_buffer_flags =
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-
-    if(m_settings.enable_raytracing_pipeline_features)
-    {
-        mesh_buffer_flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    }
-
     vierkant::SceneLoader::create_info_t loader_info = {};
     loader_info.device = m_device;
     loader_info.model_queue = queue_model_loading;
     loader_info.image_queue = m_queue_image_loading;
-    loader_info.mesh_buffer_flags = mesh_buffer_flags;
+    loader_info.mesh_buffer_flags = vierkant::mesh_buffer_flags(m_settings.device_features);
     loader_info.project = m_project;
     loader_info.pool = &background_queue();
     m_scene_loader = vierkant::SceneLoader::create(loader_info);
@@ -273,8 +208,6 @@ void VierkantEd::create_context_and_window()
 void VierkantEd::create_graphics_pipeline()
 {
     m_pipeline_cache->clear();
-
-    bool use_raytracer = m_scene_renderer ? m_scene_renderer == m_path_tracer : m_settings.path_tracing;
 
     const auto &framebuffers = m_window->swapchain().framebuffers();
     auto fb_extent = framebuffers.front().extent();
@@ -294,58 +227,22 @@ void VierkantEd::create_graphics_pipeline()
     m_renderer_gui = vierkant::Rasterizer(m_device, create_info);
     m_renderer_gui.debug_label = {.text = "imgui"};
 
-    vierkant::PBRDeferred::create_info_t pbr_render_info = {};
-    pbr_render_info.queue = m_queue_render;
-    pbr_render_info.num_frames_in_flight = framebuffers.size();
-    pbr_render_info.hdr_format = m_hdr_render_format;
-    pbr_render_info.pipeline_cache = m_pipeline_cache;
-    pbr_render_info.settings = m_settings.pbr_settings;
-    pbr_render_info.settings.use_ray_queries &= m_settings.enable_ray_query_features;
-    pbr_render_info.logger_name = "pbr_deferred";
+    vierkant::create_scene_renderers_params_t renderer_params = {};
+    renderer_params.device = m_device;
+    renderer_params.pipeline_cache = m_pipeline_cache;
+    renderer_params.queue = m_queue_render;
+    renderer_params.num_frames_in_flight = framebuffers.size();
+    renderer_params.hdr_format = m_hdr_render_format;
+    renderer_params.features = m_settings.device_features;
+    renderer_params.settings = m_settings.render;
+    renderer_params.environment = m_environment_texture;
+    renderer_params.omm_cache = &m_scene_loader->omm_cache();
+    renderer_params.pbr_logger_name = "pbr_deferred";
+    auto renderers = vierkant::create_scene_renderers(renderer_params);
+    m_pbr_renderer = std::move(renderers.pbr_deferred);
+    m_path_tracer = std::move(renderers.path_tracer);
 
-    if(m_pbr_renderer)
-    {
-        const auto &prev_images = m_pbr_renderer->image_bundle();
-        pbr_render_info.conv_lambert = prev_images.environment_diffuse;
-        pbr_render_info.conv_ggx = prev_images.environment_specular;
-        pbr_render_info.brdf_lut = prev_images.bsdf_lut;
-        pbr_render_info.settings = m_pbr_renderer->settings;
-    }
-    const auto &fallback_env = m_environment_texture;
-
-    if(!pbr_render_info.conv_lambert)
-    {
-        pbr_render_info.conv_lambert =
-                vierkant::create_convolution_lambert(m_device, fallback_env, vierkant::environment_lambert_size,
-                                                     m_hdr_texture_format, m_queue_image_loading);
-    }
-    if(!pbr_render_info.conv_ggx)
-    {
-        pbr_render_info.conv_ggx = fallback_env;
-        pbr_render_info.conv_ggx = vierkant::create_convolution_ggx(m_device, fallback_env, fallback_env->width(),
-                                                                    m_hdr_texture_format, m_queue_image_loading);
-    }
-    pbr_render_info.conv_lambert->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, VK_NULL_HANDLE);
-    pbr_render_info.conv_ggx->transition_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, VK_NULL_HANDLE);
-
-    m_pbr_renderer = vierkant::PBRDeferred::create(m_device, pbr_render_info);
-
-    if(m_settings.enable_raytracing_pipeline_features)
-    {
-        vierkant::PBRPathTracer::create_info_t path_tracer_info = {};
-        path_tracer_info.num_frames_in_flight = framebuffers.size();
-        path_tracer_info.pipeline_cache = m_pipeline_cache;
-
-        path_tracer_info.settings = m_path_tracer ? m_path_tracer->settings : m_settings.path_tracer_settings;
-        path_tracer_info.queue = m_queue_render;
-
-        m_path_tracer = vierkant::PBRPathTracer::create(m_device, path_tracer_info);
-
-        // hand the scene-level OMM cache (non-owning) to the path-tracer/RayBuilder
-        m_path_tracer->settings.omm_cache = &m_scene_loader->omm_cache();
-    }
-
-    if(use_raytracer && m_path_tracer) { m_scene_renderer = m_path_tracer; }
+    if(m_settings.render.path_tracing && m_path_tracer) { m_scene_renderer = m_path_tracer; }
     else
     {
         m_scene_renderer = m_pbr_renderer;
@@ -357,9 +254,8 @@ void VierkantEd::create_graphics_pipeline()
     {
         overlay_asset.semaphore = vierkant::Semaphore(m_device);
         overlay_asset.command_buffer = vierkant::CommandBuffer(m_device, m_device->command_pool_transient());
-        overlay_asset.object_overlay_context =
-                vierkant::create_object_overlay_context(m_device, glm::vec2(pbr_render_info.settings.resolution) / 2.f,
-                                                        m_pipeline_cache);
+        overlay_asset.object_overlay_context = vierkant::create_object_overlay_context(
+                m_device, glm::vec2(m_pbr_renderer->settings.resolution) / 2.f, m_pipeline_cache);
     }
 
     // physics debug-drawing
