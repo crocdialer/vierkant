@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <mutex>
+#include <shared_mutex>
 #include <unordered_set>
 
 #include <crocore/ThreadPool.hpp>
@@ -16,6 +18,11 @@
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Character/Character.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CompoundShape.h>
@@ -26,6 +33,7 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/GearConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -574,6 +582,40 @@ private:
     const std::unordered_map<uint32_t, JPH::BodyID> &m_body_id_map;
 };
 
+//! selects bodies for a query
+class QueryBodyFilter final : public JPH::BodyFilter
+{
+public:
+    explicit QueryBodyFilter(const vierkant::physics_query_t &query) : m_query(query) {}
+
+    [[nodiscard]] bool ShouldCollideLocked(const JPH::Body &body) const override
+    {
+        if(body.IsSensor() && !m_query.sensors) { return false; }
+        return std::ranges::find(m_query.ignore, static_cast<uint32_t>(body.GetUserData())) == m_query.ignore.end();
+    }
+
+private:
+    const vierkant::physics_query_t &m_query;
+};
+
+//! collects the object-id of each body that was hit
+class ObjectIdCollector final : public JPH::CollideShapeCollector
+{
+public:
+    void OnBody(const JPH::Body &body) override { m_current_id = static_cast<uint32_t>(body.GetUserData()); }
+
+    void AddHit(const JPH::CollideShapeResult & /*result*/) override
+    {
+        // hits arrive grouped by body
+        if(object_ids.empty() || object_ids.back() != m_current_id) { object_ids.push_back(m_current_id); }
+    }
+
+    std::vector<uint32_t> object_ids;
+
+private:
+    uint32_t m_current_id = 0;
+};
+
 class JoltContext : public JPH::BodyActivationListener, public JPH::ContactListener, public JPH::SoftBodyContactListener
 {
 public:
@@ -715,24 +757,20 @@ public:
     void OnContactAdded(const JPH::Body &inBody1, const JPH::Body &inBody2, const JPH::ContactManifold & /*inManifold*/,
                         JPH::ContactSettings & /*ioSettings*/) override
     {
-        std::shared_lock lock(mutex);
-
-        auto cb_it = callback_map.find(inBody1.GetUserData());
-        if(cb_it != callback_map.end())
+        const auto obj1 = static_cast<uint32_t>(inBody1.GetUserData());
+        const auto obj2 = static_cast<uint32_t>(inBody2.GetUserData());
         {
-            if(cb_it->second.contact_begin)
-            {
-                cb_it->second.contact_begin(inBody1.GetUserData(), inBody2.GetUserData());
-            }
+            std::shared_lock lock(callback_mutex);
+            if(!callback_map.contains(obj1) && !callback_map.contains(obj2)) { return; }
         }
 
-        cb_it = callback_map.find(inBody2.GetUserData());
-        if(cb_it != callback_map.end())
+        std::unique_lock lock(contact_mutex);
+        auto &pair = contact_pairs[contact_key(inBody1.GetID(), inBody2.GetID())];
+        if(!pair.num_contacts++)
         {
-            if(cb_it->second.contact_begin)
-            {
-                cb_it->second.contact_begin(inBody2.GetUserData(), inBody1.GetUserData());
-            }
+            pair.object_id1 = obj1;
+            pair.object_id2 = obj2;
+            if(!object_contacts[object_key(obj1, obj2)]++) { contact_events.push_back({obj1, obj2, true}); }
         }
     }
 
@@ -744,22 +782,36 @@ public:
 
     void OnContactRemoved(const JPH::SubShapeIDPair &inSubShapePair) override
     {
-        std::shared_lock lock(mutex);
-        const auto &bodyI = physics_system.GetBodyInterfaceNoLock();
-        uint32_t obj1 = bodyI.GetUserData(inSubShapePair.GetBody1ID());
-        uint32_t obj2 = bodyI.GetUserData(inSubShapePair.GetBody2ID());
-
-        auto cb_it = callback_map.find(obj1);
-        if(cb_it != callback_map.end())
+        // the bodies might be gone already
+        std::unique_lock lock(contact_mutex);
+        auto it = contact_pairs.find(contact_key(inSubShapePair.GetBody1ID(), inSubShapePair.GetBody2ID()));
+        if(it != contact_pairs.end() && !--it->second.num_contacts)
         {
-            if(cb_it->second.contact_end) { cb_it->second.contact_end(obj1, obj2); }
-        }
+            const auto [obj1, obj2, num_contacts] = it->second;
+            contact_pairs.erase(it);
 
-        cb_it = callback_map.find(obj2);
-        if(cb_it != callback_map.end())
-        {
-            if(cb_it->second.contact_end) { cb_it->second.contact_end(obj2, obj1); }
+            auto object_it = object_contacts.find(object_key(obj1, obj2));
+            if(!--object_it->second)
+            {
+                object_contacts.erase(object_it);
+                contact_events.push_back({obj1, obj2, false});
+            }
         }
+    }
+
+    //! end all contacts of an object now, jolt reports them with the next step
+    void end_contacts(uint32_t object_id)
+    {
+        std::unique_lock lock(contact_mutex);
+        std::erase_if(contact_pairs, [this, object_id](const auto &item) {
+            const auto &pair = item.second;
+            if(pair.object_id1 != object_id && pair.object_id2 != object_id) { return false; }
+            if(object_contacts.erase(object_key(pair.object_id1, pair.object_id2)))
+            {
+                contact_events.push_back({pair.object_id1, pair.object_id2, false});
+            }
+            return true;
+        });
     }
 
     JPH::SoftBodyValidateResult
@@ -817,6 +869,39 @@ public:
 
     //! lookup of callback-structs
     std::unordered_map<uint32_t, vierkant::PhysicsContext::callbacks_t> callback_map;
+
+    //! guards callback_map. physics-jobs take it while jolt holds its locks, so never call jolt with it
+    std::shared_mutex callback_mutex;
+
+    //! two touching bodies. compound- and mesh-shapes have a contact per sub-shape
+    struct contact_pair_t
+    {
+        uint32_t object_id1 = 0;
+        uint32_t object_id2 = 0;
+        uint32_t num_contacts = 0;
+    };
+    std::unordered_map<uint64_t, contact_pair_t> contact_pairs;
+
+    static uint64_t contact_key(const JPH::BodyID &body1, const JPH::BodyID &body2)
+    { return static_cast<uint64_t>(body1.GetIndexAndSequenceNumber()) << 32 | body2.GetIndexAndSequenceNumber(); }
+
+    //! number of contact_pairs per two objects. more than one while an object gets a new body
+    std::unordered_map<uint64_t, uint32_t> object_contacts;
+
+    static uint64_t object_key(uint32_t object_id1, uint32_t object_id2)
+    { return static_cast<uint64_t>(std::min(object_id1, object_id2)) << 32 | std::max(object_id1, object_id2); }
+
+    //! contacts that began or ended, waiting for PhysicsContext::dispatch_contacts
+    struct contact_event_t
+    {
+        uint32_t object_id1 = 0;
+        uint32_t object_id2 = 0;
+        bool begin = false;
+    };
+    std::vector<contact_event_t> contact_events;
+
+    //! guards contact_pairs, object_contacts and contact_events, written by physics-jobs
+    std::mutex contact_mutex;
 
     std::shared_mutex mutex;
 
@@ -1052,7 +1137,7 @@ bool PhysicsContext::add_object(uint32_t objectId, const vierkant::transform_t &
                                 const vierkant::physics_component_t &cmp)
 {
     // avoid duplicates
-    remove_object(objectId, cmp);
+    remove_body(objectId, cmp);
 
     auto shape_id = create_collision_shape(cmp.shape);
 
@@ -1125,13 +1210,22 @@ bool PhysicsContext::add_object(uint32_t objectId, const vierkant::transform_t &
 
 void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_component_t &cmp)
 {
+    remove_body(objectId, cmp);
+    m_engine->jolt.end_contacts(objectId);
+
+    std::unique_lock lock(m_engine->jolt.callback_mutex);
+    m_engine->jolt.callback_map.erase(objectId);
+}
+
+void PhysicsContext::remove_body(uint32_t objectId, const vierkant::physics_component_t &cmp)
+{
     // remove constraints
     remove_constraints(objectId);
 
     std::unique_lock lock(m_engine->jolt.mutex);
     if(const auto it = m_engine->jolt.body_id_map.find(objectId); it != m_engine->jolt.body_id_map.end())
     {
-        spdlog::trace("PhysicsContext::remove_object: obj: {} / body {}", objectId, it->second.GetIndex());
+        spdlog::trace("PhysicsContext::remove_body: obj: {} / body {}", objectId, it->second.GetIndex());
         auto &body_interface = m_engine->jolt.physics_system.GetBodyInterface();
 
         // characters own their body, its destruction is handled by JPH::Character's destructor
@@ -1148,7 +1242,6 @@ void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_co
         }
 
         m_engine->jolt.body_id_map.erase(it);
-        m_engine->jolt.callback_map.erase(objectId);
 
         // check if shape shall be removed too
         auto shape_it = m_engine->jolt.shape_ids.find(cmp.shape);
@@ -1157,8 +1250,8 @@ void PhysicsContext::remove_object(uint32_t objectId, const vierkant::physics_co
             auto &[shape_id, count] = shape_it->second;
             if(!--count)
             {
-                m_engine->jolt.shape_ids.erase(shape_it);
                 m_engine->jolt.shapes.erase(shape_id);
+                m_engine->jolt.shape_ids.erase(shape_it);
             }
         }
     }
@@ -1719,8 +1812,101 @@ void PhysicsContext::set_threadpool(crocore::ThreadPool &pool)
 
 void PhysicsContext::set_callbacks(uint32_t objectId, const PhysicsContext::callbacks_t &callbacks)
 {
-    std::unique_lock lock(m_engine->jolt.mutex);
+    std::unique_lock lock(m_engine->jolt.callback_mutex);
     m_engine->jolt.callback_map[objectId] = callbacks;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void PhysicsContext::dispatch_contacts()
+{
+    std::vector<JoltContext::contact_event_t> events;
+    {
+        std::unique_lock lock(m_engine->jolt.contact_mutex);
+        events.swap(m_engine->jolt.contact_events);
+    }
+
+    // look up and copy for each call: a callback might change callbacks, remove objects or clear the scene
+    auto notify = [this](uint32_t object_id, uint32_t other_id, bool begin) {
+        callbacks_t::contact_cb_t callback;
+        {
+            std::shared_lock lock(m_engine->jolt.callback_mutex);
+            const auto it = m_engine->jolt.callback_map.find(object_id);
+            if(it == m_engine->jolt.callback_map.end()) { return; }
+            callback = begin ? it->second.contact_begin : it->second.contact_end;
+        }
+        if(callback) { callback(object_id, other_id); }
+    };
+
+    for(const auto &event: events)
+    {
+        notify(event.object_id1, event.object_id2, event.begin);
+        notify(event.object_id2, event.object_id1, event.begin);
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+std::optional<physics_hit_t> PhysicsContext::cast_ray(const vierkant::Ray &ray, float max_distance,
+                                                      const physics_query_t &query) const
+{
+    const auto &physics_system = m_engine->jolt.physics_system;
+    const JPH::RRayCast ray_cast(type_cast(ray.origin), type_cast(ray.direction * max_distance));
+    JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector;
+    physics_system.GetNarrowPhaseQuery().CastRay(ray_cast, {}, collector, {}, {}, QueryBodyFilter(query));
+    if(!collector.HadHit()) { return {}; }
+
+    const JPH::BodyLockRead lock(physics_system.GetBodyLockInterface(), collector.mHit.mBodyID);
+    if(!lock.Succeeded()) { return {}; }
+    const auto &body = lock.GetBody();
+    const JPH::RVec3 position = ray_cast.GetPointOnRay(collector.mHit.mFraction);
+    return physics_hit_t{.object_id = static_cast<uint32_t>(body.GetUserData()),
+                         .position = type_cast(position),
+                         .normal = type_cast(body.GetWorldSpaceSurfaceNormal(collector.mHit.mSubShapeID2, position)),
+                         .distance = collector.mHit.mFraction * max_distance};
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+std::optional<physics_hit_t> PhysicsContext::cast_sphere(const vierkant::Ray &ray, float radius, float max_distance,
+                                                         const physics_query_t &query) const
+{
+    const auto &physics_system = m_engine->jolt.physics_system;
+    JPH::SphereShape sphere(radius);
+    sphere.SetEmbedded();
+
+    const JPH::RShapeCast shape_cast(&sphere, JPH::Vec3::sReplicate(1.f),
+                                     JPH::RMat44::sTranslation(type_cast(ray.origin)),
+                                     type_cast(ray.direction * max_distance));
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+    physics_system.GetNarrowPhaseQuery().CastShape(shape_cast, {}, JPH::RVec3::sZero(), collector, {}, {},
+                                                   QueryBodyFilter(query));
+    if(!collector.HadHit()) { return {}; }
+
+    const auto &hit = collector.mHit;
+    return physics_hit_t{.object_id =
+                                 static_cast<uint32_t>(physics_system.GetBodyInterface().GetUserData(hit.mBodyID2)),
+                         .position = type_cast(hit.mContactPointOn2),
+                         .normal = type_cast(-hit.mPenetrationAxis.NormalizedOr(-JPH::Vec3::sAxisY())),
+                         .distance = hit.mFraction * max_distance};
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+std::vector<uint32_t> PhysicsContext::overlap_sphere(const vierkant::Sphere &sphere, const physics_query_t &query) const
+{
+    JPH::SphereShape shape(sphere.radius);
+    shape.SetEmbedded();
+
+    // touching a triangle counts from both sides
+    JPH::CollideShapeSettings settings;
+    settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+
+    ObjectIdCollector collector;
+    m_engine->jolt.physics_system.GetNarrowPhaseQuery().CollideShape(
+            &shape, JPH::Vec3::sReplicate(1.f), JPH::RMat44::sTranslation(type_cast(sphere.center)), settings,
+            JPH::RVec3::sZero(), collector, {}, {}, QueryBodyFilter(query));
+    return std::move(collector.object_ids);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1927,7 +2113,7 @@ void PhysicsScene::update(double time_delta)
             else
             {
                 phys_cmp->mode = physics_component_t::INACTIVE;
-                m_context.remove_object(obj->id(), *phys_cmp);
+                m_context.remove_body(obj->id(), *phys_cmp);
             }
         }
         else if(obj_enabled && phys_cmp->mode == physics_component_t::INACTIVE)
@@ -1942,7 +2128,7 @@ void PhysicsScene::update(double time_delta)
         else if(!obj_enabled)
         {
             phys_cmp->mode = physics_component_t::INACTIVE;
-            m_context.remove_object(obj->id(), *phys_cmp);
+            m_context.remove_body(obj->id(), *phys_cmp);
         }
 
         set_simulation_driven(obj, obj_enabled && !is_movable(*phys_cmp));
@@ -2072,6 +2258,14 @@ void PhysicsScene::update(double time_delta)
     {
         for(uint32_t i = 0; i < num_steps; ++i)
         {
+            if(fixed_update_fn)
+            {
+                fixed_update_fn(fixed_timestep);
+
+                // objects might have been added or removed
+                visitor.objects.clear();
+                root()->accept(visitor);
+            }
             apply_character_forces(static_cast<float>(fixed_timestep));
             m_context.step_simulation(static_cast<float>(fixed_timestep), 2);
             read_character_states();
@@ -2106,6 +2300,9 @@ void PhysicsScene::update(double time_delta)
             }
         }
     }
+
+    // last, callbacks may remove objects
+    m_context.dispatch_contacts();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
