@@ -1250,7 +1250,7 @@ void VierkantEd::create_camera_controls()
             {
                 // frame the ortho-view like the perspective-view would be framed at the orbit-pivot
                 float aspect = m_window->aspect_ratio();
-                float size = m_camera_control.orbit->distance * std::tan(0.5f * cam_cmp->physical.fovx() / aspect);
+                float size = m_camera_control.orbit->distance * std::tan(0.5f * cam_cmp->physical.fovx()) / aspect;
 
                 cam_cmp->ortho.top = size;
                 cam_cmp->ortho.bottom = -size;

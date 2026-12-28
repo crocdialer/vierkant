@@ -941,6 +941,39 @@ TEST(Scene, object_ref_candidates)
     EXPECT_EQ(filtered, std::vector<Object3D *>({inner_with_id.get(), below_bone.get()}));
 }
 
+TEST(Camera, perspective_matches_lens)
+{
+    auto scene = vierkant::Scene::create();
+    auto camera = scene->create_object();
+    auto &params = camera->add_component<camera_component_t>().physical;
+
+    for(const float aspect: {16.f / 9.f, 1.f, .5f})
+    {
+        params.focal_length = .018f;
+        params.aspect = aspect;
+
+        // half-extents at unit distance, defined by the sensor
+        const float x = .5f * params.sensor_width / params.focal_length, y = x / aspect;
+        const auto projection = camera::projection_matrix(camera.get());
+        EXPECT_NEAR(1.f / projection[0][0], x, 1.e-4f);
+        EXPECT_NEAR(-1.f / projection[1][1], y, 1.e-4f);
+
+        // the frustum for culling has the same borders
+        const auto frustum = camera::frustum(camera.get());
+        auto inside = [&frustum](float px, float py) {
+            return std::all_of(std::begin(frustum.planes), std::end(frustum.planes),
+                               [&](const auto &plane) { return plane.distance(10.f * glm::vec3(px, py, -1.f)) > 0.f; });
+        };
+        for(const float side: {-1.f, 1.f})
+        {
+            EXPECT_TRUE(inside(side * .99f * x, 0.f));
+            EXPECT_FALSE(inside(side * 1.01f * x, 0.f));
+            EXPECT_TRUE(inside(0.f, side * .99f * y));
+            EXPECT_FALSE(inside(0.f, side * 1.01f * y));
+        }
+    }
+}
+
 TEST(EditorUI, project_to_screen)
 {
     constexpr glm::vec2 screen = {800.f, 600.f};

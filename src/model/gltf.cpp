@@ -1243,7 +1243,8 @@ std::optional<model_assets_t> gltf(const std::filesystem::path &path, crocore::T
                 model_camera.transform = world_transform;
                 model_camera.params.aspect = static_cast<float>(tiny_camera.perspective.aspectRatio);
                 model_camera.params.set_fovx(
-                        static_cast<float>(tiny_camera.perspective.yfov * tiny_camera.perspective.aspectRatio));
+                        static_cast<float>(2.0 * std::atan(std::tan(0.5 * tiny_camera.perspective.yfov) *
+                                                           tiny_camera.perspective.aspectRatio)));
                 model_camera.params.clipping_distances =
                         glm::vec2(tiny_camera.perspective.znear, tiny_camera.perspective.zfar);
                 out_assets.cameras.push_back(model_camera);

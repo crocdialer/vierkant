@@ -412,6 +412,7 @@ struct Frustum
 
     explicit Frustum(const glm::mat4 &view_projection);
 
+    //! fov: horizontal field-of-view in radians
     Frustum(float aspect, float fov, float near, float far);
 
     Frustum(float left, float right, float bottom, float top, float near, float far);
