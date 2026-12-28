@@ -74,9 +74,6 @@ template<>
 struct component_traits<camera_component_t>
 {
     static constexpr char id[] = "camera";
-
-    //! not offered by the inspector so far
-    static constexpr bool addable = false;
 };
 
 template<>

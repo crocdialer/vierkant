@@ -2042,6 +2042,28 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
 
     if(light_changed) { mark_dirty(object, flag_component_t::DIRTY_LIGHT); }
 
+    // camera-component: the camera in use has to stay a camera
+    if(object->has_component<vierkant::camera_component_t>())
+    {
+        ImGui::BeginDisabled(object == camera);
+        const bool keep_camera = keep_component("camera");
+        ImGui::SameLine();
+        if(ImGui::Button("view through")) { camera = object; }
+        ImGui::EndDisabled();
+
+        if(keep_camera)
+        {
+            auto &cam_cmp = object->get_component<vierkant::camera_component_t>();
+            ImGui::PushID(&cam_cmp);
+            draw_camera_param_ui(cam_cmp);
+            ImGui::PopID();
+        }
+        else
+        {
+            object->remove_component<vierkant::camera_component_t>();
+        }
+    }
+
     // decal-component: projects a material onto the surfaces inside the object's box
     bool has_decal = object->has_component<vierkant::decal_component_t>();
     if(has_decal && !keep_component("decal"))
@@ -2238,12 +2260,6 @@ void draw_object_ui(const vierkant::ScenePtr &scene, const Object3DPtr &object, 
             // scrub: the follower moves also while not playing
             ImGui::SliderFloat("time (s)", &follow_cmp->current_time, 0.f, follow_cmp->duration, "%.2f");
 
-            if(object->has_component<vierkant::camera_component_t>())
-            {
-                ImGui::BeginDisabled(object == camera);
-                if(ImGui::Button("view through")) { camera = object; }
-                ImGui::EndDisabled();
-            }
             ImGui::PopID();
         }
     }

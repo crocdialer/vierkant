@@ -796,7 +796,7 @@ TEST(Scene, component_hooks)
 
     EXPECT_FALSE(component_addable<animation_component_t>);
     EXPECT_FALSE(component_addable<constraint_component_t>);
-    EXPECT_FALSE(component_addable<camera_component_t>);
+    EXPECT_TRUE(component_addable<camera_component_t>);
     EXPECT_TRUE(component_addable<physics_component_t>);
     EXPECT_TRUE(component_addable<lightsource_component_t>);
     EXPECT_TRUE(component_addable<emitter_component_t>);
