@@ -945,7 +945,7 @@ void VierkantEd::create_ui()
                              l2 = {pos.x + 9.f, pos.y + 5.f};
                 draw_list->AddRectFilled(body_min, body_max, camera_color, 2.f);
                 draw_list->AddTriangleFilled(l0, l1, l2, camera_color);
-                draw_list->AddRect(body_min, body_max, color, 2.f, 0, thickness);
+                draw_list->AddRect(body_min, body_max, color, 2.f, thickness);
                 draw_list->AddTriangle(l0, l1, l2, color, thickness);
                 continue;
             }
