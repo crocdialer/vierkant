@@ -88,7 +88,17 @@ private:
     struct imgui_assets_t
     {
         vierkant::drawable_t drawable = {};
-        vierkant::ImagePtr font_texture = nullptr;
+        vierkant::DevicePtr device = nullptr;
+
+        //! optional font-file, empty: imgui's scalable default-font
+        std::vector<uint8_t> font_data;
+        float font_size = 0.f;
+
+        //! framebuffer-scale the font is baked for
+        float font_density = 0.f;
+
+        //! the last one is in use, frames in flight can still refer to older ones
+        std::vector<vierkant::ImagePtr> font_textures;
         std::vector<std::vector<mesh_asset_t>> frame_assets;
         vierkant::mouse_delegate_t mouse_delegate = {};
         vierkant::key_delegate_t key_delegate = {};
@@ -100,6 +110,9 @@ private:
     static mesh_asset_t create_mesh_assets(const vierkant::DevicePtr &device);
 
     bool create_device_objects(const vierkant::DevicePtr &device);
+
+    //! bake the font for a framebuffer-scale
+    void create_font_texture(float density);
 
     ImGuiContext *m_imgui_context = nullptr;
 
