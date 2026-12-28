@@ -185,18 +185,10 @@ Context::Context(const vierkant::DevicePtr &device, const create_info_t &create_
     keymap[Key::_Y] = ImGuiKey_Y;
     keymap[Key::_Z] = ImGuiKey_Z;
 
-    if(!create_info.font_data.empty())
-    {
-        ImFontConfig font_cfg;
-        font_cfg.FontData = const_cast<uint8_t *>(create_info.font_data.data());
-        font_cfg.FontDataSize = static_cast<int>(create_info.font_data.size());
-        font_cfg.FontDataOwnedByAtlas = false;
-
-        // additionally apply ui-scale to font-size
-        font_cfg.SizePixels = create_info.font_size * create_info.ui_scale;
-        font_cfg.GlyphRanges = io.Fonts->GetGlyphRangesDefault();
-        io.Fonts->AddFont(&font_cfg);
-    }
+    // additionally apply ui-scale to font-size. the font is baked in update(), once the framebuffer-scale is known
+    m_imgui_assets.device = device;
+    m_imgui_assets.font_data = create_info.font_data;
+    m_imgui_assets.font_size = create_info.font_size * create_info.ui_scale;
 
     ImGuiStyle &im_style = ImGui::GetStyle();
     set_style();
@@ -256,6 +248,12 @@ void Context::update(double time_delta, const glm::vec2 &size, const std::option
     // Setup display size (every frame to accommodate for window resizing)
     io.DisplaySize = {size.x, size.y};
     io.DisplayFramebufferScale = ImVec2(scale.x, scale.y);
+
+    // keep text sharp, also after a move to another monitor
+    if(scale.y > 0.f && std::isfinite(scale.y) && scale.y != m_imgui_assets.font_density)
+    {
+        create_font_texture(scale.y);
+    }
 
     // start the frame. will update the io.WantCaptureMouse, io.WantCaptureKeyboard flags
     ImGui::NewFrame();
@@ -368,10 +366,29 @@ Context::CaptureFlags Context::capture_flags() const
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
-bool Context::create_device_objects(const vierkant::DevicePtr &device)
+void Context::create_font_texture(float density)
 {
-    // font texture
-    ImGuiIO &io = ImGui::GetIO();
+    ImGuiIO &io = get_io();
+    io.Fonts->Clear();
+
+    ImFontConfig font_cfg;
+    font_cfg.RasterizerDensity = density;
+
+    if(!m_imgui_assets.font_data.empty())
+    {
+        font_cfg.FontData = m_imgui_assets.font_data.data();
+        font_cfg.FontDataSize = static_cast<int>(m_imgui_assets.font_data.size());
+        font_cfg.FontDataOwnedByAtlas = false;
+        font_cfg.SizePixels = m_imgui_assets.font_size;
+        font_cfg.GlyphRanges = io.Fonts->GetGlyphRangesDefault();
+        io.Fonts->AddFont(&font_cfg);
+    }
+    else
+    {
+        font_cfg.PixelSnapH = true;
+        io.Fonts->AddFontDefaultVector(&font_cfg);
+    }
+
     unsigned char *pixels;
     int width, height, num_components;
     io.Fonts->GetTexDataAsAlpha8(&pixels, &width, &height, &num_components);
@@ -381,9 +398,15 @@ bool Context::create_device_objects(const vierkant::DevicePtr &device)
     fmt.extent = {static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
     fmt.component_swizzle = {VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ONE,
                              VK_COMPONENT_SWIZZLE_R};
-    m_imgui_assets.font_texture = vierkant::Image::create(device, pixels, fmt);
-    io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(m_imgui_assets.font_texture.get()));
+    m_imgui_assets.font_textures.push_back(vierkant::Image::create(m_imgui_assets.device, pixels, fmt));
+    io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(m_imgui_assets.font_textures.back().get()));
+    m_imgui_assets.font_density = density;
+}
 
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool Context::create_device_objects(const vierkant::DevicePtr &device)
+{
     // create dummy mesh instance
     auto mesh = create_mesh_assets(device).mesh;
 

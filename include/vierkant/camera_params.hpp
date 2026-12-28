@@ -47,8 +47,8 @@ struct physical_camera_params_t
     //! horizontal field-of-view (fov) in radians
     [[nodiscard]] inline float fovx() const { return 2 * std::atan(0.5f * sensor_width / focal_length); }
 
-    //! horizontal field-of-view (fov) in radians
-    [[nodiscard]] inline float fovy() const { return fovx() / aspect; }
+    //! vertical field-of-view (fov) in radians
+    [[nodiscard]] inline float fovy() const { return 2 * std::atan(0.5f * sensor_width / (focal_length * aspect)); }
 
     //! will adjust focal_length to match provided field-of-view (fov) in radians
     inline void set_fovx(float fovx) { focal_length = 0.5f * sensor_width / std::tan(fovx * 0.5f); }
