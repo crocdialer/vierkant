@@ -41,32 +41,41 @@ constexpr helper_entry_t g_helpers[] = {{VierkantEd::HELPER_GRID, "grid", vierka
                                         {VierkantEd::HELPER_NODE_HIERARCHY, "node hierarchy", vierkant::Key::_N},
                                         {VierkantEd::HELPER_PATHS, "paths"},
                                         {VierkantEd::HELPER_DECALS, "decal boxes"},
-                                        {VierkantEd::HELPER_LIGHTS, "lights"}};
+                                        {VierkantEd::HELPER_LIGHTS, "lights"},
+                                        {VierkantEd::HELPER_CAMERAS, "cameras"}};
 
-//! the icon of a light: its object, its asset and its screen-position
-struct light_icon_t
+//! the icon of a light or a camera
+struct object_icon_t
 {
     vierkant::Object3D *object = nullptr;
+
+    //! null for a camera
     const vierkant::lightsource_t *light = nullptr;
     glm::vec2 position = {};
 };
 
-//! icons of all enabled lights in front of the camera
-static std::vector<light_icon_t> light_icons(const vierkant::Scene &scene, const vierkant::Object3D &camera,
-                                             const glm::vec2 &screen_size)
+//! icons of all enabled lights and scene-cameras in front of the camera
+static std::vector<object_icon_t> object_icons(const vierkant::Scene &scene, const vierkant::Object3D &camera,
+                                               const glm::vec2 &screen_size, uint32_t helper_flags)
 {
-    std::vector<light_icon_t> ret;
+    std::vector<object_icon_t> ret;
     vierkant::LambdaVisitor visitor;
     visitor.traverse(*scene.root(), [&](vierkant::Object3D &obj) -> bool {
         if(!obj.enabled || (obj.layers & vierkant::LAYER_EDITOR)) { return false; }
 
         const auto *light_cmp = obj.get_component_ptr<vierkant::lightsource_component_t>();
         const auto *light = light_cmp ? scene.asset_provider()->light(light_cmp->light_id) : nullptr;
-        if(!light) { return true; }
+        const bool draw_light = light && (helper_flags & VierkantEd::HELPER_LIGHTS);
+
+        // the camera rendering the scene is the view itself
+        const bool draw_camera = (helper_flags & VierkantEd::HELPER_CAMERAS) && &obj != &camera &&
+                                 obj.has_component<vierkant::camera_component_t>();
+        if(!draw_light && !draw_camera) { return true; }
 
         if(auto pos = vierkant::gui::project_to_screen(obj.global_transform().translation, camera, screen_size))
         {
-            ret.push_back({&obj, light, *pos});
+            if(draw_light) { ret.push_back({&obj, light, *pos}); }
+            if(draw_camera) { ret.push_back({&obj, nullptr, *pos}); }
         }
         return true;
     });
@@ -77,8 +86,8 @@ static std::vector<light_icon_t> light_icons(const vierkant::Scene &scene, const
 static bool is_click(const glm::vec2 &size) { return std::max(size.x, size.y) < 4.f; }
 
 //! a click picks the nearest icon, a selection-rectangle all icons inside
-static std::unordered_set<vierkant::Object3D *> pick_light_icons(const std::vector<light_icon_t> &icons,
-                                                                 const glm::vec2 &tl, const glm::vec2 &size)
+static std::unordered_set<vierkant::Object3D *> pick_icons(const std::vector<object_icon_t> &icons, const glm::vec2 &tl,
+                                                           const glm::vec2 &size)
 {
     std::unordered_set<vierkant::Object3D *> ret;
 
@@ -910,10 +919,8 @@ void VierkantEd::create_ui()
         }
     };
 
-    // icons of the lights
-    m_gui_context.delegates["lights"].fn = [this] {
-        if(!(m_settings.helper_flags & HELPER_LIGHTS)) { return; }
-
+    // icons of lights and cameras
+    m_gui_context.delegates["icons"].fn = [this] {
         const glm::vec2 screen = {ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y};
         auto *draw_list = ImGui::GetBackgroundDrawList();
         constexpr float radius = 6.f;
@@ -921,12 +928,27 @@ void VierkantEd::create_ui()
         constexpr ImU32 selected_color = IM_COL32(255, 160, 40, 255);
         const glm::vec3 eye = m_render_camera->global_transform().translation;
 
-        for(const auto &[obj, light, position]: light_icons(*m_scene, *m_render_camera, screen))
+        for(const auto &[obj, light, position]:
+            object_icons(*m_scene, *m_render_camera, screen, m_settings.helper_flags))
         {
             const bool selected = m_selected_objects.contains(obj->shared_from_this());
             const ImU32 color = selected ? selected_color : ring_color;
             const float thickness = selected ? 2.f : 1.f;
             const ImVec2 pos = {position.x, position.y};
+
+            if(!light)
+            {
+                // body and lens
+                constexpr ImU32 camera_color = IM_COL32(204, 153, 255, 255);
+                const ImVec2 body_min = {pos.x - 8.f, pos.y - 5.f}, body_max = {pos.x + 3.f, pos.y + 5.f};
+                const ImVec2 l0 = {pos.x + 4.f, pos.y}, l1 = {pos.x + 9.f, pos.y - 5.f},
+                             l2 = {pos.x + 9.f, pos.y + 5.f};
+                draw_list->AddRectFilled(body_min, body_max, camera_color, 2.f);
+                draw_list->AddTriangleFilled(l0, l1, l2, camera_color);
+                draw_list->AddRect(body_min, body_max, color, 2.f, 0, thickness);
+                draw_list->AddTriangle(l0, l1, l2, color, thickness);
+                continue;
+            }
 
             // light-color at full brightness, hollow when the light emits nothing
             const float max_color = std::max({light->color.x, light->color.y, light->color.z});
@@ -1040,14 +1062,15 @@ void VierkantEd::create_ui()
 
                 std::unordered_set<vierkant::Object3D *> picked_objects;
 
-                // icons of lights, drawn only with the ui
-                if(m_settings.draw_ui && (m_settings.helper_flags & HELPER_LIGHTS))
+                // icons of lights and cameras, drawn only with the ui
+                if(m_settings.draw_ui)
                 {
-                    picked_objects = pick_light_icons(
-                            light_icons(*m_scene, *m_render_camera, glm::vec2(m_window->size())), tl, size);
+                    picked_objects = pick_icons(object_icons(*m_scene, *m_render_camera, glm::vec2(m_window->size()),
+                                                             m_settings.helper_flags),
+                                                tl, size);
                 }
 
-                // a click on an icon selects that light only
+                // a click on an icon selects that object only
                 std::vector<uint16_t> picked_ids;
                 if(picked_objects.empty() || !is_click(size))
                 {

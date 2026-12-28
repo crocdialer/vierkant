@@ -39,9 +39,11 @@ public:
         HELPER_NODE_HIERARCHY = 1 << 3,
         HELPER_PATHS = 1 << 4,
         HELPER_DECALS = 1 << 5,
-        HELPER_LIGHTS = 1 << 6
+        HELPER_LIGHTS = 1 << 6,
+        HELPER_CAMERAS = 1 << 7
     };
-    static constexpr uint32_t s_default_helper_flags = HELPER_GRID | HELPER_PATHS | HELPER_DECALS | HELPER_LIGHTS;
+    static constexpr uint32_t s_default_helper_flags =
+            HELPER_GRID | HELPER_PATHS | HELPER_DECALS | HELPER_LIGHTS | HELPER_CAMERAS;
 
     struct settings_t
     {

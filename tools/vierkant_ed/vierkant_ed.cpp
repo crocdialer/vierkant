@@ -431,6 +431,71 @@ static std::vector<glm::vec3> light_line_list(const vierkant::lightsource_t &lig
     return lines;
 }
 
+//! a camera's frustum as a line-list in camera-space, with a triangle on its upper side.
+//! 'screen_length' is the world-length of a fixed on-screen size, used as depth
+static std::vector<glm::vec3> camera_line_list(const vierkant::Object3D &camera, float screen_length, bool selected)
+{
+    const auto &cam_cmp = camera.get_component<vierkant::camera_component_t>();
+    std::vector<glm::vec3> lines;
+
+    auto add_loop = [&lines](const auto &points) {
+        for(size_t i = 0; i < points.size(); ++i)
+        {
+            lines.push_back(points[i]);
+            lines.push_back(points[(i + 1) % points.size()]);
+        }
+    };
+    auto add_up_triangle = [&add_loop](const glm::vec2 &min, const glm::vec2 &max, float z) {
+        const glm::vec2 center = .5f * (min + max), half = .5f * (max - min);
+        const float base = max.y + .1f * half.y;
+        add_loop(std::array{glm::vec3(center.x - .4f * half.x, base, z), glm::vec3(center.x + .4f * half.x, base, z),
+                            glm::vec3(center.x, base + .5f * half.y, z)});
+    };
+    auto rect = [](const glm::vec2 &min, const glm::vec2 &max, float z) {
+        return std::array{glm::vec3(min.x, min.y, z), glm::vec3(max.x, min.y, z), glm::vec3(max.x, max.y, z),
+                          glm::vec3(min.x, max.y, z)};
+    };
+
+    // extents from the projection the camera renders with. perspective: at unit depth
+    const auto projection = vierkant::camera::projection_matrix(&camera);
+    const glm::vec2 half = {1.f / std::abs(projection[0][0]), 1.f / std::abs(projection[1][1])};
+
+    if(cam_cmp.projection == vierkant::camera_component_t::ORTHO)
+    {
+        const auto &ortho = cam_cmp.ortho;
+        const glm::vec2 center = {-projection[3][0] / projection[0][0], -projection[3][1] / projection[1][1]};
+        const glm::vec2 min = center - half, max = center + half;
+        const auto front = rect(min, max, -ortho.near_);
+        const auto back = rect(min, max, -std::min(ortho.near_ + screen_length, ortho.far_));
+        add_loop(front);
+        add_loop(back);
+        for(uint32_t i = 0; i < 4; ++i)
+        {
+            lines.push_back(front[i]);
+            lines.push_back(back[i]);
+        }
+        add_up_triangle(min, max, back[0].z);
+        return lines;
+    }
+
+    const auto frame = rect(-screen_length * half, screen_length * half, -screen_length);
+    add_loop(frame);
+    for(const auto &corner: frame)
+    {
+        lines.push_back(glm::vec3(0.f));
+        lines.push_back(corner);
+    }
+    add_up_triangle(-screen_length * half, screen_length * half, -screen_length);
+
+    // plane in focus
+    if(selected)
+    {
+        const float distance = cam_cmp.physical.focal_distance;
+        add_loop(rect(-distance * half, distance * half, -distance));
+    }
+    return lines;
+}
+
 //! first object carrying a camera-component below 'root', excluding 'root' itself
 static vierkant::Object3D *find_eye(vierkant::Object3D *root)
 {
@@ -605,7 +670,7 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
             return px * 2.f * std::abs(w) / (std::abs(cam_projection[1][1]) * height);
         };
 
-        // paths, decal-boxes and lights: all of them, the selected ones brighter
+        // paths, decal-boxes, lights and cameras: all of them, the selected ones brighter
         vierkant::LambdaVisitor path_visitor;
         path_visitor.traverse(*m_scene->root(), [&](vierkant::Object3D &obj) -> bool {
             if(!obj.enabled || (obj.layers & vierkant::LAYER_EDITOR)) { return false; }
@@ -646,6 +711,23 @@ vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::Wind
                         m_renderer_overlay,
                         light_line_list(*light, world_length(modelview.translation, length_px), selected),
                         selected ? color : color * dimmed, modelview, cam_projection);
+            }
+
+            // the render-camera is the view itself
+            if((m_settings.helper_flags & HELPER_CAMERAS) && &obj != m_render_camera.get() &&
+               obj.has_component<vierkant::camera_component_t>())
+            {
+                // scale has no effect on cameras
+                auto transform = obj.global_transform();
+                transform.scale = glm::vec3(1.f);
+                const auto modelview = view_transform * transform;
+
+                constexpr glm::vec4 camera_color = {.8f, .6f, 1.f, 1.f};
+                constexpr float length_px = 80.f;
+                m_draw_context.draw_lines(
+                        m_renderer_overlay,
+                        camera_line_list(obj, world_length(modelview.translation, length_px), selected),
+                        selected ? camera_color : camera_color * dimmed, modelview, cam_projection);
             }
             return true;
         });
