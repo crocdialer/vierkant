@@ -28,7 +28,7 @@ inline glm::mat<4, 4, T, glm::defaultp> ortho_reverse_RH_ZO(T left, T right, T b
     ret[1][1] = -static_cast<T>(2) / (top - bottom);
     ret[2][2] = static_cast<T>(1) / (z_far - z_near);
     ret[3][0] = -(right + left) / (right - left);
-    ret[3][1] = -(top + bottom) / (top - bottom);
+    ret[3][1] = (top + bottom) / (top - bottom);
     ret[3][2] = static_cast<T>(1) + z_near / (z_far - z_near);
     return ret;
 }
