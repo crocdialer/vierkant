@@ -164,11 +164,6 @@ void VierkantEd::create_context_and_window()
         m_renderer.sample_count = m_renderer_overlay.sample_count = m_renderer_gui.sample_count =
                 m_window->swapchain().sample_count();
         m_camera_control.current->screen_size = {w, h};
-
-        auto *cam_cmp = m_render_camera->get_component_ptr<vierkant::camera_component_t>();
-        assert(cam_cmp);
-
-        cam_cmp->physical.aspect = m_window->aspect_ratio();
     };
     window_delegate.close_fn = [this]() { running = false; };
     m_window->window_delegates[name()] = window_delegate;
@@ -524,6 +519,9 @@ void VierkantEd::update(double time_delta)
 
 vierkant::window_delegate_t::draw_result_t VierkantEd::draw(const vierkant::WindowPtr & /*w*/)
 {
+    // the render-camera can change at any time, keep its aspect in sync with the window
+    m_render_camera->get_component<vierkant::camera_component_t>().physical.aspect = m_window->aspect_ratio();
+
     const auto &framebuffer = m_window->swapchain().current_framebuffer();
     const auto &scene_framebuffer = m_window->swapchain().current_scene_framebuffer();
     std::vector<vierkant::semaphore_submit_info_t> semaphore_infos;
