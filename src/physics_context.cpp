@@ -326,16 +326,7 @@ public:
     JPH::JobHandle CreateJob(const char *name, JPH::ColorArg color, const JobFunction &inJobFunction,
                              uint32_t inNumDependencies) override
     {
-        // loop until we can get a job from the free list
-        uint32_t index;
-        for(;;)
-        {
-            index = m_jobs.create(name, color, this, inJobFunction, inNumDependencies);
-            if(index != crocore::fixed_size_free_list<Job>::s_invalid_index) break;
-            JPH_ASSERT(false, "No jobs available!");
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
-        }
-        Job *job = &m_jobs.get(index);
+        Job *job = allocate_job(name, color, inJobFunction, inNumDependencies);
 
         // Construct handle to keep a reference, the job is queued below and may immediately complete
         JobHandle handle(job);
@@ -344,6 +335,22 @@ public:
         if(inNumDependencies == 0) { queue(job); }
 
         return handle;
+    }
+
+    void CreateJobs(const char *name, JPH::ColorArg color, const JobFunction &inJobFunction, JobHandle *outJobs,
+                    uint32_t inNumJobs, uint32_t inNumDependencies) override
+    {
+        // all handles exist before any job of the batch is queued
+        for(uint32_t i = 0; i < inNumJobs; ++i)
+        {
+            outJobs[i] = JobHandle(allocate_job(name, color, inJobFunction, inNumDependencies));
+        }
+
+        if(inNumDependencies == 0)
+        {
+            static_assert(sizeof(JobHandle) == sizeof(Job *));
+            QueueJobs(reinterpret_cast<Job **>(outJobs), inNumJobs);
+        }
     }
 
 protected:
@@ -356,6 +363,21 @@ protected:
     void FreeJob(Job *inJob) override { m_jobs.destroy(inJob); }
 
 private:
+    Job *allocate_job(const char *name, JPH::ColorArg color, const JobFunction &inJobFunction,
+                      uint32_t inNumDependencies)
+    {
+        // loop until we can get a job from the free list
+        uint32_t index;
+        for(;;)
+        {
+            index = m_jobs.create(name, color, this, inJobFunction, inNumDependencies);
+            if(index != crocore::fixed_size_free_list<Job>::s_invalid_index) break;
+            JPH_ASSERT(false, "No jobs available!");
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        return &m_jobs.get(index);
+    }
+
     inline void queue(Job *inJob)
     {
         inJob->AddRef();
